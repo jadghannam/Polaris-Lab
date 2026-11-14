@@ -1,0 +1,19 @@
+# Donnees telechargees : jamais versionnees (cahier des charges, section 08)
+.cache/
+*.pkl
+*.parquet
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+
+# Secrets Streamlit (cles, tokens)
+.streamlit/secrets.toml
+
+# Systeme
+.DS_Store
+Thumbs.db
+desktop.ini
