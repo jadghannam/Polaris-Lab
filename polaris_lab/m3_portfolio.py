@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
-"""Membre 3 - construction du portefeuille GARP long-only.
+"""Membre 3 - construction des portefeuilles GARP et GARP + Macro long-only.
 
 as_of est la date de décision (YYYY-MM-DD). Le score et le rang du membre 1
 restent ceux de l'univers de référence. Après filtrage, on trie par score et
-centile de qualité décroissants, puis par ISIN croissant. Les données
+centile de qualité décroissants, puis par ISIN croissant. Pour un ticker
+Yahoo partagé, seul l'ISIN le mieux classé reste candidat. Les données
 indispensables manquantes entraînent une exclusion motivée et un avertissement.
 
 Si N dépasse le nombre de candidats, on réduit N effectif. Chaque ligne vaut
@@ -19,6 +20,28 @@ Exemple, pour deux tables du membre 1 à la même date :
     )
     resultat.weights[["id", "weight_garp"]]  # 20 lignes à 0,05 si N effectif = 20
     resultat.params["n_effective"]          # nombre de titres retenus
+
+GARP + Macro reprend la formule du membre 2 : chaque poids GARP est
+multiplié par (1 + lam * tilt du secteur), puis les poids sont normalisés.
+lam varie de 0 à 1 (0,5 par défaut). Dans un secteur, le multiplicateur est
+commun à tous les titres et l'ajustement initial est au prorata de GARP.
+La colonne sector garde le libellé du membre 1 pour les filtres et plafonds.
+La colonne sector_gics donne la correspondance du membre 2 pour les tilts.
+Par approximation ICB → GICS, Telecommunications est assimilé à
+Communication Services avant la normalisation du membre 2.
+Un secteur sans correspondance ou sans tilt reçoit 0 avec un avertissement.
+Si les sources macro sont indisponibles, tous les tilts sont neutralisés.
+Avec lam=0, une macro neutre ou des poids bruts tous nuls, les poids GARP
+sont repris exactement. Sinon, les plafonds appliqués au portefeuille GARP
+sont réutilisés après normalisation et leur effet est signalé.
+
+Exemple, avec les mêmes tables et des tilts GICS injectés :
+    resultat = build_portfolio(
+        "2026-11-15", lam=0.5, factor_table=table_garp, universe=univers,
+        sector_tilts=pd.Series({"Industrials": 0.4, "Information Technology": -0.2}),
+    )
+    comparaison = resultat.weights[["id", "weight_garp", "weight_garp_macro", "weight_diff"]]
+    # Une ligne Industrials à 5 % donne 6 % avant normalisation et plafonds.
 """
 
 from __future__ import annotations
@@ -32,12 +55,19 @@ from numbers import Integral, Real
 import numpy as np
 import pandas as pd
 
+from polaris_module2.macro import macro_engine as me
+
 from . import m1_data, m1_garp
 
 
 IDENTITE = ["ticker", "nom", "pays", "secteur"]
 CLASSEMENT = ["score", "rang", "rang_qualite"]
 COLONNES_POIDS = ["id", "ticker", "name", "country", "sector", "garp_score", "rank", "weight_garp"]
+COLONNES_POIDS_MACRO = [
+    "id", "ticker", "name", "country", "sector", "sector_gics", "garp_score",
+    "sector_tilt", "weight_garp", "weight_garp_macro", "weight_diff",
+]
+SECTEURS_ICB_VERS_GICS = {"Telecommunications": "Communication Services"}
 TOLERANCE = 1e-9
 TOLERANCE_REPARTITION = 1e-12
 
@@ -155,17 +185,24 @@ def select_top_n(
     """Renvoie la sélection, N effectif, le plafond sectoriel appliqué et les avertissements."""
     n = _nombre_demande(n)
     plafond = _plafond(max_sector_weight, "max_sector_weight")
-    n_effectif = min(n, len(eligible))
-    if not n_effectif:
+    if eligible.empty:
         return eligible.copy(), 0, plafond, ["Aucun titre éligible à sélectionner."]
     if _manquant(eligible["secteur"]).any():
         raise ValueError("Chaque titre éligible doit avoir un secteur.")
 
     warnings = []
-    if n_effectif < n:
-        warnings.append(f"{n} titres demandés, {n_effectif} titre(s) éligible(s) : N réduit à {n_effectif}.")
+    ordre = eligible.sort_values(["score", "rang_qualite", "id"], ascending=[False, False, True])
+    doublons = ordre["ticker"].duplicated()
+    if doublons.any():
+        tickers = ", ".join(sorted(ordre.loc[doublons, "ticker"].unique()))
+        warnings.append(f"Tickers Yahoo en doublon : {tickers}. Seul l'ISIN le mieux classé est retenu par ticker.")
+        ordre = ordre.loc[~doublons]
 
-    capacites = eligible["secteur"].value_counts()
+    n_effectif = min(n, len(ordre))
+    if n_effectif < n:
+        warnings.append(f"{n} titres demandés, {n_effectif} ticker(s) éligible(s) distinct(s) : N réduit à {n_effectif}.")
+
+    capacites = ordre["secteur"].value_counts()
     # Decimal évite de perdre une place lorsque le produit devrait être entier.
     limite = int(Decimal(str(plafond)) * n_effectif)
     if capacites.clip(upper=limite).sum() < n_effectif:
@@ -178,7 +215,6 @@ def select_top_n(
         )
         plafond = plafond_applique
 
-    ordre = eligible.sort_values(["score", "rang_qualite", "id"], ascending=[False, False, True])
     position_secteur = ordre.groupby("secteur", sort=False).cumcount()
     selection = ordre.loc[position_secteur < limite].head(n_effectif).reset_index(drop=True)
     return selection, n_effectif, plafond, warnings
@@ -255,7 +291,7 @@ def apply_weight_caps(
     return ajuste, plafond_titre, plafond_secteur, warnings
 
 
-def validate_weights(portfolio: GarpPortfolio, filters: dict) -> None:
+def validate_weights(portfolio: GarpPortfolio, filters: dict, *, weight_column: str = "weight_garp") -> None:
     """Vérifie les poids, les plafonds appliqués et les secteurs/pays autorisés."""
     table = portfolio.weights
     if len(table) != portfolio.params["n_effective"]:
@@ -264,7 +300,7 @@ def validate_weights(portfolio: GarpPortfolio, filters: dict) -> None:
         return
     if _manquant(table["id"]).any() or not table["id"].is_unique:
         raise ValueError("Chaque position doit avoir un ISIN unique.")
-    poids = pd.to_numeric(table["weight_garp"], errors="coerce").to_numpy(dtype=float, na_value=np.nan)
+    poids = pd.to_numeric(table[weight_column], errors="coerce").to_numpy(dtype=float, na_value=np.nan)
     if not np.isfinite(poids).all() or (poids < 0).any():
         raise ValueError("Les poids doivent être finis et non négatifs.")
     if abs(poids.sum() - 1) > TOLERANCE:
@@ -371,4 +407,95 @@ def build_garp_portfolio(
     }
     portfolio = GarpPortfolio(table[COLONNES_POIDS], params, alertes_collecte + warnings + alertes_poids, excluded)
     validate_weights(portfolio, filters)
+    return portfolio
+
+
+def attach_sector_tilts(
+    garp_weights: pd.DataFrame,
+    as_of: str | date,
+    sector_tilts: pd.Series | None = None,
+    macro_series: pd.DataFrame | None = None,
+    macro_mode: str = "live",
+) -> tuple[pd.DataFrame, list[str]]:
+    """Ajoute sector_gics et sector_tilt aux poids GARP, avec les avertissements."""
+    secteurs = garp_weights["sector"].replace(SECTEURS_ICB_VERS_GICS)
+    secteurs_gics = secteurs.map(me.normalize_sector_name, na_action="ignore")
+    table = garp_weights.assign(sector_gics=secteurs_gics)
+    if table.empty:
+        return table.assign(sector_tilt=0.0), []
+
+    warnings = []
+    inconnus = table.loc[secteurs_gics.isna(), "sector"].astype("string").fillna("(manquant)").unique()
+    if len(inconnus):
+        warnings.append(f"Secteurs sans correspondance GICS, tilt neutre : {', '.join(sorted(inconnus))}.")
+
+    if sector_tilts is None:
+        try:
+            sector_tilts = me.get_sector_tilts(as_of, series=macro_series, mode=macro_mode)
+        except me.MacroDataError:
+            warnings.append("Données macro indisponibles. Les poids GARP sont repris.")
+            return table.assign(sector_tilt=0.0), warnings
+
+    if not sector_tilts.index.is_unique:
+        raise ValueError("sector_tilts doit contenir une seule valeur par secteur GICS.")
+    tilts = pd.to_numeric(sector_tilts)
+    if not tilts.dropna().between(-1, 1).all():
+        raise ValueError("Les tilts sectoriels doivent être compris entre -1 et 1.")
+    joints = secteurs_gics.map(tilts).astype(float)
+    absents = secteurs_gics.loc[secteurs_gics.notna() & joints.isna()].unique()
+    if len(absents):
+        warnings.append(f"Tilts macro indisponibles, tilt neutre : {', '.join(sorted(absents))}.")
+    return table.assign(sector_tilt=joints.fillna(0.0)), warnings
+
+
+def build_portfolio(
+    as_of: str | date,
+    sectors: Sequence[str] | None = None,
+    countries: Sequence[str] | None = None,
+    n: int = 20,
+    lam: float = 0.5,
+    max_stock_weight: float = 0.10,
+    max_sector_weight: float = 0.30,
+    factor_table: pd.DataFrame | None = None,
+    universe: pd.DataFrame | None = None,
+    sector_tilts: pd.Series | None = None,
+    macro_series: pd.DataFrame | None = None,
+    macro_mode: str = "live",
+) -> GarpPortfolio:
+    """Construit GARP et GARP + Macro sur les mêmes positions à la date de décision."""
+    lam = _plafond(lam, "lam")
+    garp = build_garp_portfolio(
+        as_of, sectors=sectors, countries=countries, n=n,
+        max_stock_weight=max_stock_weight, max_sector_weight=max_sector_weight,
+        factor_table=factor_table, universe=universe,
+    )
+    table, alertes_macro = attach_sector_tilts(
+        garp.weights, garp.params["as_of"], sector_tilts=sector_tilts,
+        macro_series=macro_series, macro_mode=macro_mode,
+    )
+    params = {**garp.params, "lam": lam, "macro_mode": macro_mode}
+    warnings = garp.warnings + alertes_macro
+    table["weight_garp_macro"] = table["weight_garp"]
+
+    if lam > 0 and not table.empty:
+        par_isin = table.set_index("id")
+        multiplicateurs = 1 + lam * par_isin["sector_tilt"]
+        bruts = par_isin["weight_garp"] * multiplicateurs
+        somme_brute = bruts.sum()
+        if somme_brute == 0:
+            warnings.append("Les poids macro bruts sont tous nuls. Les poids GARP sont repris.")
+        elif multiplicateurs.nunique() > 1:
+            normalises = bruts / somme_brute
+            ajustes, plafond_titre, plafond_secteur, alertes_poids = apply_weight_caps(
+                normalises, par_isin["sector"], params["max_stock_weight"], params["max_sector_weight"],
+            )
+            params.update(max_stock_weight=plafond_titre, max_sector_weight=plafond_secteur)
+            warnings.extend(alertes_poids)
+            if not np.allclose(ajustes, normalises, rtol=0, atol=TOLERANCE):
+                warnings.append("Les plafonds ont modifié les poids normalisés et atténué certains tilts macro.")
+            table["weight_garp_macro"] = table["id"].map(ajustes)
+
+    table["weight_diff"] = table["weight_garp_macro"] - table["weight_garp"]
+    portfolio = GarpPortfolio(table[COLONNES_POIDS_MACRO], params, warnings, garp.excluded)
+    validate_weights(portfolio, garp.params, weight_column="weight_garp_macro")
     return portfolio

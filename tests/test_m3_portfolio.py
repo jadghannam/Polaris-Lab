@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Tests de construction GARP sur des tables synthétiques, sans réseau."""
+"""Tests de construction GARP et GARP + Macro, sans réseau."""
 
 from dataclasses import replace
 
@@ -10,11 +10,14 @@ import pytest
 from polaris_lab import m1_data, m1_garp
 from polaris_lab.m3_portfolio import (
     apply_weight_caps,
+    attach_sector_tilts,
     build_garp_portfolio,
+    build_portfolio,
     get_eligible_universe,
     select_top_n,
     validate_weights,
 )
+from polaris_module2.macro import macro_engine as me
 
 
 AS_OF = "2026-11-15"
@@ -168,6 +171,21 @@ def test_determinisme_score_puis_qualite_puis_isin():
     assert a["rang"].iloc[:3].tolist() == [1, 1, 1]
 
 
+def test_top_n_elimine_les_tickers_en_double_et_prend_le_candidat_suivant():
+    facteurs, univers = donnees()
+    facteurs.loc[:1, ["ticker", "score", "rang"]] = ["KESKOB.HE", 1.0, 1]
+    facteurs.loc[:1, "rang_qualite"] = [0.8, 0.9]
+    univers.loc[:1, "ticker"] = "KESKOB.HE"
+
+    p = build_garp_portfolio(AS_OF, factor_table=facteurs, universe=univers)
+
+    assert p.params["n_effective"] == 20
+    assert p.weights["ticker"].is_unique
+    assert p.weights.loc[p.weights.ticker.eq("KESKOB.HE"), "id"].item() == facteurs.loc[1, "id"]
+    assert p.weights.loc[p.weights.sector.eq("Industrials"), "id"].tolist() == facteurs.loc[1:6, "id"].tolist()
+    assert any("doublon" in msg and "KESKOB.HE" in msg for msg in p.warnings)
+
+
 def test_apply_weight_caps_redistribue_proportionnellement_apres_saturations():
     weights = pd.Series([0.65, 0.20, 0.08, 0.05, 0.02], index=list("abcde"))
     sectors = pd.Series({"e": "C", "d": "C", "c": "B", "b": "A", "a": "A"})
@@ -288,10 +306,11 @@ def test_chargement_reel_dedoublonne_les_series_yahoo_et_conserve_les_isin(monke
     monkeypatch.setattr(m1_garp, "calculer_facteurs", facteurs_complets)
 
     p = build_garp_portfolio(AS_OF, universe=reference.iloc[:10])
-    assert len(p.weights) == 10
-    assert set(p.weights["id"]) == set(reference.iloc[:10]["id"])
-    assert p.weights["ticker"].duplicated().sum() == 1
+    assert len(p.weights) == p.params["n_effective"] == 9
+    assert p.weights["id"].tolist() == reference.loc[[0, *range(2, 10)], "id"].tolist()
+    assert p.weights["ticker"].is_unique
     assert any("Ticker Yahoo partagé" in msg for msg in p.warnings)
+    assert any("N réduit à 9" in msg for msg in p.warnings)
 
 
 def test_date_incompatible_et_n_hors_bornes():
@@ -308,3 +327,167 @@ def test_historique_conserve_avertissement_du_membre_1():
     facteurs["avertissement"] = m1_garp.AVERTISSEMENT_HISTORIQUE
     p = build_garp_portfolio(AS_OF, factor_table=facteurs, universe=univers)
     assert p.warnings == [m1_garp.AVERTISSEMENT_HISTORIQUE]
+
+
+def tilts_synthetiques():
+    return pd.Series({"Industrials": 0.6, "Information Technology": -0.6,
+                      "Health Care": -0.1, "Utilities": 0.1})
+
+
+def construire_macro(repartition=(5, 5, 5, 5), **kwargs):
+    facteurs, univers = donnees(repartition)
+    kwargs.setdefault("sector_tilts", tilts_synthetiques())
+    return build_portfolio(AS_OF, factor_table=facteurs, universe=univers, **kwargs)
+
+
+@pytest.mark.parametrize("lam", [0.0, 0.5, 1.0])
+def test_macro_formule_long_only_et_somme(lam):
+    p = construire_macro(lam=lam, max_sector_weight=0.6)
+    w = p.weights
+    bruts = w.weight_garp * (1 + lam * w.sector_tilt)
+    assert w.weight_garp_macro.tolist() == pytest.approx((bruts / bruts.sum()).tolist())
+    assert w.weight_garp_macro.sum() == pytest.approx(1, abs=1e-9)
+    assert (w.weight_garp_macro >= 0).all()
+    assert w.weight_diff.tolist() == pytest.approx((w.weight_garp_macro - w.weight_garp).tolist())
+    assert p.params["lam"] == lam
+    assert p.params["macro_mode"] == "live"
+    assert not p.warnings
+
+
+def test_lambda_zero_reproduit_garp_exactement_avec_plafonds_relaches():
+    p = construire_macro((3, 4), lam=0)
+    np.testing.assert_array_equal(p.weights.weight_garp_macro, p.weights.weight_garp)
+    np.testing.assert_array_equal(p.weights.weight_diff, 0)
+    assert p.params["max_stock_weight"] == pytest.approx(1 / 7)
+    assert p.params["max_sector_weight"] == pytest.approx(4 / 7)
+
+
+def test_macro_conserve_positions_scores_filtres_et_exclusions():
+    facteurs, univers = donnees()
+    facteurs.loc[0, "score"] = np.nan
+    filtres = {"sectors": ["Industrials", "Technology", "Utilities"], "countries": ["France", "Germany"]}
+    entrees = {"factor_table": facteurs, "universe": univers, **filtres}
+    garp = build_garp_portfolio(AS_OF, **entrees)
+    macro = build_portfolio(AS_OF, sector_tilts=tilts_synthetiques(), **entrees)
+    pd.testing.assert_frame_equal(macro.weights[["id", "garp_score", "weight_garp"]],
+                                  garp.weights[["id", "garp_score", "weight_garp"]])
+    pd.testing.assert_frame_equal(macro.excluded, garp.excluded)
+    assert macro.warnings[:len(garp.warnings)] == garp.warnings
+    assert set(macro.weights.country) <= set(filtres["countries"])
+    assert set(macro.weights.sector) <= set(filtres["sectors"])
+    assert macro.params["lam"] == 0.5
+    assert macro.weights.columns.tolist() == [
+        "id", "ticker", "name", "country", "sector", "sector_gics", "garp_score", "sector_tilt",
+        "weight_garp", "weight_garp_macro", "weight_diff",
+    ]
+
+
+def test_tilt_direction_et_monotonie_hors_plafonds():
+    parts = [
+        construire_macro(lam=lam, max_sector_weight=0.6).weights.groupby("sector").weight_garp_macro.sum()
+        for lam in (0, 0.5, 1)
+    ]
+    assert parts[0]["Industrials"] < parts[1]["Industrials"] < parts[2]["Industrials"]
+    assert parts[0]["Technology"] > parts[1]["Technology"] > parts[2]["Technology"]
+
+
+@pytest.mark.parametrize(("titre", "secteur"), [(0.10, 0.30), (0.06, 0.60)])
+def test_macro_respecte_les_plafonds_et_signale_attenuation(titre, secteur):
+    p = construire_macro(lam=1, max_stock_weight=titre, max_sector_weight=secteur)
+    w = p.weights
+    assert w.weight_garp_macro.max() <= titre + 1e-9
+    assert w.groupby("sector").weight_garp_macro.sum().max() <= secteur + 1e-9
+    assert w.weight_garp_macro.sum() == pytest.approx(1, abs=1e-9)
+    assert any("atténué" in msg for msg in p.warnings)
+
+
+def test_jointure_macro_mappage_gics_et_tilts_neutres_avertis():
+    garp = pd.DataFrame({"sector": ["Technology", "Industrials", "Secteur inconnu", "Utilities"]})
+    tilts = pd.Series({"Information Technology": 0.8, "Utilities": np.nan})
+    table, warnings = attach_sector_tilts(garp, AS_OF, sector_tilts=tilts)
+    assert table["sector"].tolist() == garp["sector"].tolist()
+    assert table["sector_gics"].iloc[0] == "Information Technology"
+    assert pd.isna(table["sector_gics"].iloc[2])
+    assert table["sector_tilt"].tolist() == [0.8, 0.0, 0.0, 0.0]
+    assert any("Secteur inconnu" in msg for msg in warnings)
+    assert any("Industrials" in msg and "Utilities" in msg for msg in warnings)
+    assert list(garp.columns) == ["sector"]
+
+
+def test_telecommunications_recoit_le_tilt_communication_services_sans_avertissement():
+    garp = pd.DataFrame({"sector": ["Telecommunications"]})
+    tilts = pd.Series({"Communication Services": 0.35})
+    table, warnings = attach_sector_tilts(garp, AS_OF, sector_tilts=tilts)
+    assert table.loc[0, "sector"] == "Telecommunications"
+    assert table.loc[0, "sector_gics"] == "Communication Services"
+    assert table.loc[0, "sector_tilt"] == 0.35
+    assert not warnings
+
+
+def test_macro_data_error_donne_exactement_garp(monkeypatch):
+    def indisponible(as_of, series=None, mode="live"):
+        assert as_of == AS_OF and series is None and mode == "live"
+        raise me.MacroDataError("panne de source")
+
+    monkeypatch.setattr(me, "get_sector_tilts", indisponible)
+    p = construire_macro(lam=1, sector_tilts=None)
+    np.testing.assert_array_equal(p.weights.weight_garp_macro, p.weights.weight_garp)
+    np.testing.assert_array_equal(p.weights.sector_tilt, 0)
+    assert any("Données macro indisponibles" in msg for msg in p.warnings)
+
+
+def test_macro_poids_bruts_tous_nuls_donne_exactement_garp():
+    p = construire_macro(lam=1, sector_tilts=tilts_synthetiques().mul(0).sub(1))
+    np.testing.assert_array_equal(p.weights.weight_garp_macro, p.weights.weight_garp)
+    assert any("bruts sont tous nuls" in msg for msg in p.warnings)
+
+
+def test_macro_serie_demo_injectee_au_moteur_m2_a_la_meme_date(monkeypatch):
+    as_of = "2025-12-31"
+    facteurs, univers = donnees()
+    donnees_macro = me.generate_demo_macro_series(seed=1, end=as_of)
+    get_tilts = me.get_sector_tilts
+    reference = get_tilts(as_of, series=donnees_macro, mode="demo")
+    appels = []
+
+    def calcul(as_of, series=None, mode="live"):
+        appels.append((as_of, mode))
+        assert series is donnees_macro
+        return get_tilts(as_of, series=series, mode=mode)
+
+    monkeypatch.setattr(me, "get_sector_tilts", calcul)
+    entrees = {"factor_table": facteurs.assign(date=as_of), "universe": univers,
+               "macro_series": donnees_macro, "macro_mode": "demo"}
+    p = build_portfolio(pd.Timestamp(as_of), **entrees)
+    assert appels == [(as_of, "demo")]
+    assert p.params["as_of"] == as_of and p.params["macro_mode"] == "demo"
+    assert p.weights.sector_tilt.tolist() == p.weights.sector_gics.map(reference).tolist()
+    pd.testing.assert_frame_equal(p.weights, build_portfolio(as_of, sector_tilts=reference, **entrees).weights)
+    assert appels == [(as_of, "demo")]
+
+
+def test_macro_deterministe_quels_que_soient_les_ordres_d_entree():
+    facteurs, univers = donnees()
+    tilts = tilts_synthetiques()
+    a = build_portfolio(AS_OF, lam=1, factor_table=facteurs, universe=univers, sector_tilts=tilts)
+    b = build_portfolio(AS_OF, lam=1, factor_table=facteurs.sample(frac=1, random_state=3),
+                        universe=univers.sample(frac=1, random_state=2), sector_tilts=tilts.iloc[::-1])
+    pd.testing.assert_frame_equal(a.weights, b.weights)
+    assert a.params == b.params
+    assert a.warnings == b.warnings
+
+
+def test_macro_portefeuille_vide(monkeypatch):
+    def calcul(*args, **kwargs):
+        pytest.fail("Un portefeuille vide n'a pas besoin de collecte macro.")
+
+    monkeypatch.setattr(me, "get_sector_tilts", calcul)
+    p = build_portfolio(AS_OF, factor_table=pd.DataFrame(), universe=pd.DataFrame())
+    assert p.weights.empty and "weight_garp_macro" in p.weights
+    assert any("Univers éligible vide" in msg for msg in p.warnings)
+
+
+@pytest.mark.parametrize("lam", [-0.1, 1.1, np.nan])
+def test_macro_lambda_hors_bornes(lam):
+    with pytest.raises(ValueError, match="lam doit"):
+        construire_macro(lam=lam)
