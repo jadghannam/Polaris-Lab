@@ -11,8 +11,12 @@ from polaris_lab import m1_data, m1_garp
 from polaris_lab.m3_portfolio import (
     apply_weight_caps,
     attach_sector_tilts,
+    benchmark_exposures,
     build_garp_portfolio,
     build_portfolio,
+    compare_allocations,
+    compute_exposures,
+    explain_macro_tilts,
     get_eligible_universe,
     select_top_n,
     validate_weights,
@@ -491,3 +495,145 @@ def test_macro_portefeuille_vide(monkeypatch):
 def test_macro_lambda_hors_bornes(lam):
     with pytest.raises(ValueError, match="lam doit"):
         construire_macro(lam=lam)
+
+
+def donnees_avec_benchmark():
+    facteurs, univers = donnees((5, 5, 5, 5))
+    univers["poids_indice"] = 2.0
+    exclus_garp = pd.DataFrame({
+        "id": ["FRFIN", "FRIMMO"], "ticker": ["FIN.PA", "IMMO.PA"], "nom": ["Finance", "Immobilier"],
+        "pays": ["France", "France"], "secteur": ["Financials", "Real Estate"], "poids_indice": [6.0, 4.0],
+    })
+    univers = pd.concat([univers, exclus_garp], ignore_index=True)
+    return facteurs, univers
+
+
+def portefeuille_a_comparer(lam=1, **kwargs):
+    facteurs, univers = donnees_avec_benchmark()
+    return build_portfolio(
+        AS_OF, lam=lam, max_sector_weight=0.6, factor_table=facteurs, universe=univers,
+        sector_tilts=tilts_synthetiques(), **kwargs,
+    )
+
+
+def test_expositions_par_titre_secteur_et_pays_et_hhi_equipondere():
+    p = portefeuille_a_comparer()
+    poids = p.weights.rename(columns={"weight_garp": "poids_membre_4"})
+    expositions = compute_exposures(poids, "poids_membre_4")
+    for cle in ("by_stock", "by_sector", "by_country"):
+        assert expositions[cle].weight.sum() == pytest.approx(1)
+    c = expositions["concentration"]
+    assert c["hhi"] == pytest.approx(1 / 20)
+    assert c["effective_n"] == pytest.approx(20)
+    assert c["top_5_weight"] == pytest.approx(0.25)
+    assert c["max_stock_weight"] == pytest.approx(0.05)
+    assert c["top_sector_weight"] == pytest.approx(0.25)
+    assert c["top_country_weight"] == pytest.approx(0.35)
+    assert c["n_sectors"] == 4 and c["n_countries"] == 3
+    assert c["sector_hhi"] == pytest.approx(4 * 0.25**2)
+    assert c["country_hhi"] == pytest.approx(2 * 0.35**2 + 0.30**2)
+
+
+def test_comparaison_expositions_et_benchmark_imputes_sur_univers_complet():
+    p = portefeuille_a_comparer(countries=["Germany", "United Kingdom"])
+    comparaison = compare_allocations(p)
+    for cle in ("by_sector", "by_country"):
+        repartition = comparaison[cle]
+        assert repartition[["weight_garp", "weight_garp_macro", "benchmark"]].sum().tolist() == pytest.approx(
+            [1, 1, 1],
+        )
+    secteurs = comparaison["by_sector"].set_index("sector")
+    assert secteurs.loc["Financials", "benchmark"] == pytest.approx(0.12)
+    assert secteurs.loc["Real Estate", "benchmark"] == pytest.approx(0.08)
+    assert secteurs.loc["Financials", "garp_vs_benchmark_pp"] == pytest.approx(-12)
+    assert secteurs.loc["Financials", "macro_vs_benchmark_pp"] == pytest.approx(-12)
+    pays = comparaison["by_country"].set_index("country")
+    assert pays.loc["France", "benchmark"] == pytest.approx(0.48)
+    assert pays.loc["France", "weight_garp_macro"] == 0
+
+
+def test_benchmark_conserve_la_masse_des_categories_inconnues():
+    indice = pd.DataFrame({
+        "secteur": ["Industrials", None, "Technology", "Utilities"],
+        "pays": ["France", "Germany", "", "Spain"],
+        "poids_indice": [4.0, 2.0, 2.0, np.nan],
+    })
+    benchmark = benchmark_exposures(indice)
+    assert benchmark["by_sector"].weight.sum() == pytest.approx(1)
+    assert benchmark["by_country"].weight.sum() == pytest.approx(1)
+    for cle, categorie in (("by_sector", "sector"), ("by_country", "country")):
+        poids = benchmark[cle].set_index(categorie)["weight"]
+        assert poids["Non renseigné"] == pytest.approx(0.25)
+    assert any("poids manquant" in msg for msg in benchmark["warnings"])
+    assert sum("Non renseigné" in msg for msg in benchmark["warnings"]) == 2
+
+
+def test_comparaison_lambda_zero_ecarts_nuls_et_active_share_exactement_nulle():
+    comparaison = compare_allocations(portefeuille_a_comparer(lam=0))
+    for cle in ("by_stock", "by_sector", "by_country"):
+        np.testing.assert_array_equal(comparaison[cle].weight_diff_pp, 0)
+    assert comparaison["active_share"] == 0.0
+    assert comparaison["overweights"].empty
+    assert comparaison["underweights"].empty
+    c = comparaison["concentration"]
+    np.testing.assert_array_equal(c.weight_garp, c.weight_garp_macro)
+
+
+def test_comparaison_tri_ecarts_et_active_share_avec_top_k_superieur_a_n():
+    comparaison = compare_allocations(portefeuille_a_comparer(), top_k=99)
+    sur, sous = comparaison["overweights"], comparaison["underweights"]
+    assert len(sur) == len(sous) == 10
+    assert (sur.weight_diff_pp > 0).all() and sur.weight_diff_pp.is_monotonic_decreasing
+    assert (sous.weight_diff_pp < 0).all() and sous.weight_diff_pp.is_monotonic_increasing
+    assert set(sur.head(5).sector) == {"Industrials"}
+    assert set(sous.head(5).sector) == {"Technology"}
+    assert comparaison["active_share"] == pytest.approx(0.175)
+    assert comparaison["active_share"] == pytest.approx(comparaison["by_stock"].weight_diff_pp.abs().sum() / 200)
+
+
+def test_comparaison_vide_et_benchmark_indisponible():
+    p = build_portfolio(AS_OF, factor_table=pd.DataFrame(), universe=pd.DataFrame())
+    r = compare_allocations(p)
+    assert r["by_stock"].empty and r["by_sector"].empty and r["by_country"].empty
+    assert r["active_share"] == 0
+    assert r["concentration"].weight_garp.eq(0).all()
+    assert "Poids du benchmark indisponibles." in r["warnings"]
+
+
+def test_couverture_macro_omission_signal_et_contributions_sur_les_secteurs_investis():
+    as_of = "2025-12-31"
+    serie = me.generate_demo_macro_series(seed=1, end=as_of)
+    serie = serie.loc[serie.indicator.ne("activity")]
+    allocations = pd.DataFrame({
+        "sector": ["Telecommunications", "Industrials", "Real Estate"],
+        "weight_garp": [0.5, 0.5, 0.0], "weight_garp_macro": [0.53, 0.47, 0.0],
+        "weight_diff_pp": [3.0, -3.0, 0.0],
+    })
+    diagnostic = explain_macro_tilts(as_of, macro_series=serie, macro_mode="demo", sector_allocations=allocations)
+    couverture = diagnostic["signals"].set_index("signal")
+    assert len(couverture) == diagnostic["n_signals_total"] == 4
+    assert couverture.loc["growth", "status"].startswith("exclu")
+    assert pd.isna(couverture.loc["growth", "signal_value"])
+    assert not couverture.loc["growth", "used"]
+    assert diagnostic["n_signals_used"] == 3
+    contributions = diagnostic["contributions"].set_index("sector")
+    assert set(contributions.index) == {"Telecommunications", "Industrials"}
+    assert contributions.loc["Telecommunications", "sector_gics"] == "Communication Services"
+    assert contributions["contrib_growth"].isna().all()
+    explications = diagnostic["explanations"].set_index("sector")
+    assert explications["weight_diff_pp"].abs().eq(3).all()
+    for secteur, ligne in explications.iterrows():
+        variantes = contributions.loc[secteur, ["contrib_inflation", "contrib_rates", "contrib_slope"]]
+        assert abs(ligne["contribution"]) == pytest.approx(variantes.abs().max())
+    assert not diagnostic["warnings"]
+
+
+def test_diagnostic_macro_indisponible(monkeypatch):
+    def indisponible(*args, **kwargs):
+        raise me.MacroDataError("panne simulée")
+
+    monkeypatch.setattr(me, "get_macro_signals", indisponible)
+    diagnostic = explain_macro_tilts(AS_OF)
+    assert diagnostic["n_signals_used"] == 0 and diagnostic["n_signals_total"] == 4
+    assert all(diagnostic[cle].empty for cle in ("signals", "contributions", "explanations"))
+    assert "Données macro indisponibles." in diagnostic["warnings"]

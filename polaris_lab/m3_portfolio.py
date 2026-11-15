@@ -42,12 +42,34 @@ Exemple, avec les mêmes tables et des tilts GICS injectés :
     )
     comparaison = resultat.weights[["id", "weight_garp", "weight_garp_macro", "weight_diff"]]
     # Une ligne Industrials à 5 % donne 6 % avant normalisation et plafonds.
+
+La concentration HHI est la somme des carrés des poids en fractions et
+le nombre effectif de titres vaut 1/HHI. L'active share entre GARP et GARP
++ Macro vaut la moitié de la somme des écarts absolus de poids par ISIN.
+Les tableaux de comparaison affichent les écarts en points de pourcentage.
+Le benchmark STOXX Europe 600 reprend poids_indice sur la composition
+complète fournie par le membre 1, avant les filtres et l'éligibilité GARP.
+Les financières et l'immobilier sont exclus du score GARP par le membre 1.
+Leur sous-pondération face au benchmark est structurelle et vient de GARP.
+La composition utilisée est celle de la source fournie, qui est courante
+par défaut. Pour une comparaison historique, injecter la composition à date.
+
+Les contributions du membre 2 expliquent son score sectoriel (le tilt
+est la moitié de ce score). Les écarts de poids dépendent aussi de la
+normalisation et des plafonds. La couverture rapporte les observations
+disponibles à la date de décision avec leurs statuts du membre 2.
+
+    comparaison = compare_allocations(resultat)
+    diagnostic = explain_macro_tilts(
+        resultat.params["as_of"], sector_allocations=comparaison["by_sector"],
+        macro_series=series_macro,
+    )
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
 from numbers import Integral, Real
@@ -68,6 +90,7 @@ COLONNES_POIDS_MACRO = [
     "sector_tilt", "weight_garp", "weight_garp_macro", "weight_diff",
 ]
 SECTEURS_ICB_VERS_GICS = {"Telecommunications": "Communication Services"}
+COLONNES_INDICE = ["poids_indice", "secteur", "pays"]
 TOLERANCE = 1e-9
 TOLERANCE_REPARTITION = 1e-12
 
@@ -78,6 +101,7 @@ class GarpPortfolio:
     params: dict
     warnings: list[str]
     excluded: pd.DataFrame
+    benchmark_source: pd.DataFrame | None = field(default=None, repr=False)
 
 
 def _manquant(serie: pd.Series) -> pd.Series:
@@ -405,9 +429,17 @@ def build_garp_portfolio(
         "max_sector_weight_requested": max_sector_weight,
         "max_stock_weight": plafond_titre, "max_sector_weight": plafond_secteur,
     }
-    portfolio = GarpPortfolio(table[COLONNES_POIDS], params, alertes_collecte + warnings + alertes_poids, excluded)
+    sources = [t for t in (universe, factor_table) if set(COLONNES_INDICE).issubset(t.columns)]
+    source_indice = max(sources, key=len)[COLONNES_INDICE].copy() if sources else None
+    portfolio = GarpPortfolio(
+        table[COLONNES_POIDS], params, alertes_collecte + warnings + alertes_poids, excluded, source_indice,
+    )
     validate_weights(portfolio, filters)
     return portfolio
+
+
+def _normaliser_secteurs(secteurs: pd.Series) -> pd.Series:
+    return secteurs.replace(SECTEURS_ICB_VERS_GICS).map(me.normalize_sector_name, na_action="ignore")
 
 
 def attach_sector_tilts(
@@ -418,8 +450,7 @@ def attach_sector_tilts(
     macro_mode: str = "live",
 ) -> tuple[pd.DataFrame, list[str]]:
     """Ajoute sector_gics et sector_tilt aux poids GARP, avec les avertissements."""
-    secteurs = garp_weights["sector"].replace(SECTEURS_ICB_VERS_GICS)
-    secteurs_gics = secteurs.map(me.normalize_sector_name, na_action="ignore")
+    secteurs_gics = _normaliser_secteurs(garp_weights["sector"])
     table = garp_weights.assign(sector_gics=secteurs_gics)
     if table.empty:
         return table.assign(sector_tilt=0.0), []
@@ -496,6 +527,223 @@ def build_portfolio(
             table["weight_garp_macro"] = table["id"].map(ajustes)
 
     table["weight_diff"] = table["weight_garp_macro"] - table["weight_garp"]
-    portfolio = GarpPortfolio(table[COLONNES_POIDS_MACRO], params, warnings, garp.excluded)
+    portfolio = GarpPortfolio(table[COLONNES_POIDS_MACRO], params, warnings, garp.excluded, garp.benchmark_source)
     validate_weights(portfolio, garp.params, weight_column="weight_garp_macro")
     return portfolio
+
+
+def _normaliser_poids(table: pd.DataFrame, source: str) -> tuple[pd.DataFrame, list[str]]:
+    poids = pd.to_numeric(table["weight"], errors="coerce")
+    valides = (np.isfinite(poids) & poids.ge(0)).fillna(False)
+    nb_invalides = int((~valides).sum())
+    warnings = []
+    if nb_invalides:
+        warnings.append(f"{source} : {nb_invalides} poids manquant(s) ou invalide(s) exclu(s).")
+    poids = poids.loc[valides]
+    total = poids.sum()
+    if total == 0:
+        if not table.empty:
+            warnings.append(f"{source} : aucun poids positif.")
+        return table.iloc[:0].copy(), warnings
+    return table.loc[valides].assign(weight=poids / total), warnings
+
+
+def _expositions_groupees(table: pd.DataFrame, source: str) -> dict:
+    resultat = {"warnings": []}
+    for colonne in ("sector", "country"):
+        valeurs = table[colonne].astype("string")
+        manquantes = _manquant(valeurs)
+        poids_inconnus = table.loc[manquantes, "weight"].sum()
+        if poids_inconnus > 0:
+            resultat["warnings"].append(
+                f"{source} : {poids_inconnus:.2%} des poids en catégorie {colonne} « Non renseigné »."
+            )
+        cles = valeurs.mask(manquantes, "Non renseigné")
+        groupes = table.groupby(cles, sort=False)["weight"].sum().rename_axis(colonne).reset_index()
+        resultat[f"by_{colonne}"] = groupes.sort_values(
+            ["weight", colonne], ascending=[False, True], ignore_index=True,
+        )
+    return resultat
+
+
+def compute_exposures(weights: pd.DataFrame, weight_col: str = "weight_garp") -> dict:
+    """Renvoie by_stock, by_sector, by_country, concentration et warnings.
+
+    Les poids sont des fractions normalisées. Les poids invalides sont exclus
+    avec avertissement. Une catégorie absente garde sa masse dans « Non
+    renseigné ». Le portefeuille vide a un HHI et un nombre effectif nuls.
+    """
+    colonnes_titre = ["id", "ticker", "name", "sector", "country"]
+    table = weights.reindex(columns=[*colonnes_titre, weight_col]).rename(columns={weight_col: "weight"})
+    table, warnings = _normaliser_poids(table, weight_col)
+    if not table["id"].is_unique:
+        raise ValueError("Les expositions attendent une seule ligne par ISIN.")
+    titres = table.sort_values(["weight", "id"], ascending=[False, True], ignore_index=True)
+    resultat = _expositions_groupees(titres, weight_col)
+    secteurs = resultat["by_sector"]["weight"]
+    pays = resultat["by_country"]["weight"]
+    poids_titres = titres["weight"]
+    hhi = float(poids_titres.pow(2).sum())
+    resultat["by_stock"] = titres
+    resultat["concentration"] = {
+        "hhi": hhi,
+        "effective_n": 1 / hhi if hhi else 0.0,
+        "top_5_weight": float(poids_titres.head(5).sum()),
+        "max_stock_weight": float(poids_titres.iloc[0]) if len(poids_titres) else 0.0,
+        "top_sector_weight": float(secteurs.iloc[0]) if len(secteurs) else 0.0,
+        "top_country_weight": float(pays.iloc[0]) if len(pays) else 0.0,
+        "n_sectors": int(secteurs.gt(0).sum()),
+        "n_countries": int(pays.gt(0).sum()),
+        "sector_hhi": float(secteurs.pow(2).sum()),
+        "country_hhi": float(pays.pow(2).sum()),
+    }
+    resultat["warnings"] = warnings + resultat["warnings"]
+    return resultat
+
+
+def benchmark_exposures(factor_table: pd.DataFrame) -> dict:
+    """Renvoie by_sector, by_country et warnings pour l'univers complet du membre 1."""
+    table = factor_table.reindex(columns=COLONNES_INDICE).rename(columns={
+        "poids_indice": "weight", "secteur": "sector", "pays": "country",
+    })
+    table, warnings = _normaliser_poids(table, "Benchmark")
+    if table.empty:
+        warnings.append("Poids du benchmark indisponibles.")
+    resultat = _expositions_groupees(table, "Benchmark")
+    resultat["warnings"] = warnings + resultat["warnings"]
+    return resultat
+
+
+def compare_allocations(portfolio_result: GarpPortfolio, top_k: int = 5) -> dict:
+    """Compare les poids et le benchmark par dimension, avec écarts en points de %."""
+    if isinstance(top_k, bool) or not isinstance(top_k, Integral) or top_k < 0:
+        raise ValueError("top_k doit être un entier positif ou nul.")
+
+    table = portfolio_result.weights[[
+        "id", "ticker", "name", "sector", "country", "sector_gics", "sector_tilt",
+        "weight_garp", "weight_garp_macro",
+    ]].copy()
+    cols_poids = ["weight_garp", "weight_garp_macro"]
+    ecarts = table["weight_garp_macro"] - table["weight_garp"]
+    table["weight_diff_pp"] = 100 * ecarts
+    garp, macro = (compute_exposures(table, col) for col in cols_poids)
+    source_indice = portfolio_result.benchmark_source
+    benchmark = benchmark_exposures(source_indice if source_indice is not None else pd.DataFrame())
+
+    surponderations = table.loc[ecarts > TOLERANCE].sort_values(
+        ["weight_diff_pp", "id"], ascending=[False, True],
+    )
+    sous_ponderations = table.loc[ecarts < -TOLERANCE].sort_values(["weight_diff_pp", "id"])
+    concentration = pd.DataFrame({
+        "weight_garp": garp["concentration"], "weight_garp_macro": macro["concentration"],
+    }).rename_axis("indicator").reset_index()
+    warnings = portfolio_result.warnings + garp["warnings"] + macro["warnings"] + benchmark["warnings"]
+    resultat = {
+        "by_stock": table,
+        "overweights": surponderations.head(top_k).reset_index(drop=True),
+        "underweights": sous_ponderations.head(top_k).reset_index(drop=True),
+        "concentration": concentration,
+        "active_share": float(0.5 * ecarts.abs().sum()),
+        "warnings": list(dict.fromkeys(warnings)),
+    }
+    for colonne in ("sector", "country"):
+        cle = f"by_{colonne}"
+        gauche = garp[cle].rename(columns={"weight": "weight_garp"})
+        droite = macro[cle].rename(columns={"weight": "weight_garp_macro"})
+        indice = benchmark[cle].rename(columns={"weight": "benchmark"})
+        groupes = gauche.merge(droite, on=colonne, how="outer").merge(indice, on=colonne, how="outer")
+        cols_a_completer = cols_poids if indice.empty else [*cols_poids, "benchmark"]
+        # L'absence d'exposition connue vaut zéro pour un groupe présent dans l'autre allocation.
+        groupes[cols_a_completer] = groupes[cols_a_completer].fillna(0.0)
+        groupes["weight_diff_pp"] = 100 * (groupes["weight_garp_macro"] - groupes["weight_garp"])
+        groupes["garp_vs_benchmark_pp"] = 100 * (groupes["weight_garp"] - groupes["benchmark"])
+        groupes["macro_vs_benchmark_pp"] = 100 * (groupes["weight_garp_macro"] - groupes["benchmark"])
+        if colonne == "sector":
+            tilts = table[["sector", "sector_gics", "sector_tilt"]].astype({"sector": "string"})
+            tilts = tilts.drop_duplicates("sector")
+            groupes = groupes.merge(tilts, on="sector", how="left")
+        resultat[cle] = groupes.sort_values(colonne, ignore_index=True)
+    return resultat
+
+
+def explain_macro_tilts(
+    as_of: str | date,
+    macro_series: pd.DataFrame | None = None,
+    macro_mode: str = "live",
+    *,
+    sector_allocations: pd.DataFrame | None = None,
+    min_abs_diff_pp: float = 0.25,
+) -> dict:
+    """Renvoie signals, n_signals_used, n_signals_total, contributions, explanations et warnings.
+
+    Fournir by_sector de compare_allocations pour limiter les contributions
+    aux secteurs investis et expliquer les écarts d'au moins min_abs_diff_pp.
+    Sans allocations, la fonction renvoie les contributions des secteurs GICS.
+    """
+    if not isinstance(min_abs_diff_pp, Real) or not np.isfinite(min_abs_diff_pp) or min_abs_diff_pp <= 0:
+        raise ValueError("min_abs_diff_pp doit être strictement positif.")
+    cols_signaux = ["signal", "label", "indicator", "observation_date", "signal_value", "status", "used"]
+    signaux = {"contrib_growth": "croissance", "contrib_inflation": "inflation",
+               "contrib_rates": "taux", "contrib_slope": "pente"}
+    cols_contrib = ["sector", "sector_gics", "sector_tilt", *signaux]
+    cols_explications = ["sector", "weight_diff_pp", "signal", "contribution", "explanation"]
+    try:
+        couverture = me.get_macro_signals(as_of, series=macro_series, mode=macro_mode)
+        scores = me.compute_sector_scores(as_of, series=macro_series, mode=macro_mode)
+    except me.MacroDataError:
+        return {
+            "signals": pd.DataFrame(columns=cols_signaux),
+            "n_signals_used": 0,
+            "n_signals_total": len(signaux),
+            "contributions": pd.DataFrame(columns=cols_contrib),
+            "explanations": pd.DataFrame(columns=cols_explications),
+            "warnings": ["Données macro indisponibles."],
+        }
+
+    couverture = couverture.assign(used=couverture["status"].eq("ok"))
+    couverture["observation_date"] = pd.to_datetime(couverture["observation_date"]).dt.strftime("%Y-%m-%d")
+    reference = scores.rename(columns={"sector": "sector_gics", "tilt": "sector_tilt"})
+    reference = reference.astype({"sector_gics": "string"})
+    contributions = reference.assign(sector=reference["sector_gics"])
+    explications = []
+    warnings = []
+    if sector_allocations is not None:
+        investis = sector_allocations[["weight_garp", "weight_garp_macro"]].gt(0).any(axis=1)
+        secteurs = sector_allocations.loc[investis, ["sector", "weight_diff_pp"]]
+        secteurs = secteurs.assign(sector_gics=_normaliser_secteurs(secteurs["sector"]).astype("string"))
+        contributions = secteurs.merge(reference[cols_contrib[1:]], on="sector_gics", how="left")
+        absents = contributions.loc[contributions["sector_tilt"].isna(), "sector"]
+        if not absents.empty:
+            warnings.append(f"Contributions macro indisponibles pour {', '.join(sorted(absents))}.")
+        ecart = contributions["weight_diff_pp"].abs()
+        forts = contributions.loc[ecart >= min_abs_diff_pp].sort_values(
+            "weight_diff_pp", key=lambda valeur: valeur.abs(), ascending=False, kind="stable",
+        )
+        for ligne in forts.to_dict("records"):
+            secteur = ligne["sector"]
+            difference = ligne["weight_diff_pp"]
+            contributions_connues = {k: ligne[k] for k in signaux if pd.notna(ligne[k]) and ligne[k] != 0}
+            signal = max(contributions_connues, key=lambda k: abs(contributions_connues[k]), default=None)
+            contribution = contributions_connues.get(signal)
+            ecart_texte = f"{difference:+.2f}".replace(".", ",")
+            texte = f"{secteur} évolue de {ecart_texte} pt."
+            if signal:
+                valeur = f"{contribution:+.2f}".replace(".", ",")
+                texte += f" Le signal {signaux[signal]} apporte la plus forte contribution au score macro ({valeur})."
+            elif pd.isna(ligne["sector_tilt"]):
+                texte += " Contributions sectorielles indisponibles."
+            else:
+                texte += " Tilt neutre. La normalisation et les plafonds peuvent déplacer le poids."
+            explications.append({
+                "sector": secteur, "weight_diff_pp": difference, "signal": signaux.get(signal),
+                "contribution": contribution, "explanation": texte,
+            })
+
+    return {
+        "signals": couverture[cols_signaux],
+        "n_signals_used": int(couverture["used"].sum()),
+        "n_signals_total": len(signaux),
+        "contributions": contributions[cols_contrib].reset_index(drop=True),
+        "explanations": pd.DataFrame(explications, columns=cols_explications),
+        "warnings": warnings,
+    }
