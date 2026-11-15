@@ -5,3 +5,4 @@ yfinance==1.8.0
 plotly==7.1.0
 requests==2.34.2
 pytest==9.2.0
+matplotlib==3.11.2
