@@ -1,0 +1,374 @@
+# -*- coding: utf-8 -*-
+"""Membre 3 - construction du portefeuille GARP long-only.
+
+as_of est la date de décision (YYYY-MM-DD). Le score et le rang du membre 1
+restent ceux de l'univers de référence. Après filtrage, on trie par score et
+centile de qualité décroissants, puis par ISIN croissant. Les données
+indispensables manquantes entraînent une exclusion motivée et un avertissement.
+
+Si N dépasse le nombre de candidats, on réduit N effectif. Chaque ligne vaut
+1/N effectif. Le plafond sectoriel limite le nombre de lignes dans chaque
+secteur. Si nécessaire, on relève cette limite au minimum permettant de
+remplir le portefeuille et le plafond par titre à 1/N effectif. Un univers
+vide produit une table de poids vide et un avertissement.
+
+Exemple, pour deux tables du membre 1 à la même date :
+    resultat = build_garp_portfolio(
+        "2026-11-15", countries=["France"], n=20,
+        factor_table=table_garp, universe=univers,
+    )
+    resultat.weights[["id", "weight_garp"]]  # 20 lignes à 0,05 si N effectif = 20
+    resultat.params["n_effective"]          # nombre de titres retenus
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import date
+from decimal import Decimal
+from numbers import Integral, Real
+
+import numpy as np
+import pandas as pd
+
+from . import m1_data, m1_garp
+
+
+IDENTITE = ["ticker", "nom", "pays", "secteur"]
+CLASSEMENT = ["score", "rang", "rang_qualite"]
+COLONNES_POIDS = ["id", "ticker", "name", "country", "sector", "garp_score", "rank", "weight_garp"]
+TOLERANCE = 1e-9
+TOLERANCE_REPARTITION = 1e-12
+
+
+@dataclass
+class GarpPortfolio:
+    weights: pd.DataFrame
+    params: dict
+    warnings: list[str]
+    excluded: pd.DataFrame
+
+
+def _manquant(serie: pd.Series) -> pd.Series:
+    return serie.isna() | serie.astype("string").str.strip().eq("").fillna(False)
+
+
+def get_eligible_universe(
+    factor_table: pd.DataFrame,
+    universe: pd.DataFrame,
+    sectors: Sequence[str] | None = None,
+    countries: Sequence[str] | None = None,
+) -> tuple[pd.DataFrame, pd.DataFrame, list[str]]:
+    """Renvoie les candidats, les exclusions motivées et les avertissements."""
+    for nom, table in (("factor_table", factor_table), ("universe", universe)):
+        if not table.empty and "id" not in table:
+            raise ValueError(f"{nom} doit contenir la colonne id (ISIN).")
+
+    u = universe.reindex(columns=["id", *IDENTITE, "eligible", "motif_exclusion"])
+    f = factor_table.reindex(columns=["id", *IDENTITE, *CLASSEMENT, "exclu", "motifs"])
+    f = f.reset_index(drop=True).assign(_avec_facteurs=True)
+    sans_id = f.loc[_manquant(f["id"])]
+    f = f.loc[~_manquant(f["id"])]
+    ids_univers = u.loc[~_manquant(u["id"]), "id"]
+    if ids_univers.duplicated().any() or f["id"].duplicated().any():
+        raise ValueError("Les ISIN doivent être uniques dans l'univers et la table GARP.")
+
+    table = u.merge(f, on="id", how="left", suffixes=("_univers", ""))
+    for colonne in IDENTITE:
+        origine = table.pop(f"{colonne}_univers")
+        table[colonne] = table[colonne].where(~_manquant(table[colonne]), origine)
+    for colonne in CLASSEMENT:
+        table[colonne] = pd.to_numeric(table[colonne], errors="coerce")
+
+    warnings = []
+    sectors = None if sectors is None else list(sectors)
+    countries = None if countries is None else list(countries)
+    for colonne, libelle, filtre in (("secteur", "Secteurs", sectors), ("pays", "Pays", countries)):
+        inconnus = sorted(set(filtre or ()).difference(table[colonne].dropna()))
+        if inconnus:
+            warnings.append(f"{libelle} absents de l'univers : {', '.join(inconnus)}.")
+
+    vue = m1_garp.filtrer(table, secteurs=sectors, pays=countries)
+    # Une ligne sans pays ou secteur doit être signalée même si ce champ
+    # manquant empêche le filtre de déterminer son appartenance au périmètre.
+    localisation_incomplete = _manquant(table["pays"]) | _manquant(table["secteur"])
+    candidats = table.loc[table.index.isin(vue.index) | localisation_incomplete].copy()
+    raisons = pd.Series("", index=candidats.index, dtype="string")
+    for masque, motif in (
+        (candidats["eligible"].eq(False), candidats["motif_exclusion"].where(
+            ~_manquant(candidats["motif_exclusion"]), "Titre non éligible dans l'univers de référence")),
+        (candidats["exclu"].eq(True), candidats["motifs"].where(
+            ~_manquant(candidats["motifs"]), "Titre exclu par le moteur GARP")),
+        (_manquant(candidats["id"]), "ISIN manquant"),
+        (_manquant(candidats["ticker"]), "Ticker manquant"),
+        (_manquant(candidats["nom"]), "Nom manquant"),
+        (_manquant(candidats["pays"]), "Pays manquant"),
+        (_manquant(candidats["secteur"]), "Secteur manquant"),
+        (candidats["_avec_facteurs"].isna(), "Titre absent de la table GARP"),
+        (candidats["_avec_facteurs"].notna() & ~np.isfinite(candidats["score"]),
+         "Score GARP manquant ou non valide"),
+        (np.isfinite(candidats["score"])
+         & (~np.isfinite(candidats["rang"]) | ~np.isfinite(candidats["rang_qualite"])),
+         "Rang GARP ou centile de qualité manquant ou non valide"),
+    ):
+        masque = masque.fillna(False)
+        prefixe = raisons.loc[masque]
+        raisons.loc[masque] = prefixe.where(prefixe.eq(""), prefixe + " ; ") + (
+            motif.loc[masque].astype("string") if isinstance(motif, pd.Series) else motif
+        )
+
+    colonnes = ["id", *IDENTITE, *CLASSEMENT]
+    eligible = candidats.loc[raisons.eq(""), colonnes].reset_index(drop=True)
+    excluded = candidats.assign(reason=raisons).loc[raisons.ne(""), [*colonnes, "reason"]]
+    if not sans_id.empty:
+        vue_sans_id = m1_garp.filtrer(sans_id, secteurs=sectors, pays=countries)
+        localisation_inconnue = _manquant(sans_id["pays"]) | _manquant(sans_id["secteur"])
+        excluded = pd.concat([
+            excluded,
+            sans_id.loc[sans_id.index.isin(vue_sans_id.index) | localisation_inconnue, colonnes]
+            .assign(reason="ISIN manquant dans la table GARP"),
+        ])
+    excluded = excluded.reset_index(drop=True)
+    if not excluded.empty:
+        warnings.append(f"{len(excluded)} titre(s) exclu(s) pour éligibilité ou données invalides. Voir excluded.")
+    if eligible.empty:
+        warnings.append("Univers éligible vide après application des filtres et exclusions.")
+    return eligible, excluded, warnings
+
+
+def _plafond(valeur: float, nom: str) -> float:
+    if isinstance(valeur, bool) or not isinstance(valeur, Real) or not 0 <= valeur <= 1:
+        raise ValueError(f"{nom} doit être compris entre 0 et 1.")
+    return float(valeur)
+
+
+def _nombre_demande(n: int) -> int:
+    if isinstance(n, bool) or not isinstance(n, Integral) or not 10 <= n <= 30:
+        raise ValueError("n doit être un entier compris entre 10 et 30.")
+    return int(n)
+
+
+def select_top_n(
+    eligible: pd.DataFrame, n: int, max_sector_weight: float,
+) -> tuple[pd.DataFrame, int, float, list[str]]:
+    """Renvoie la sélection, N effectif, le plafond sectoriel appliqué et les avertissements."""
+    n = _nombre_demande(n)
+    plafond = _plafond(max_sector_weight, "max_sector_weight")
+    n_effectif = min(n, len(eligible))
+    if not n_effectif:
+        return eligible.copy(), 0, plafond, ["Aucun titre éligible à sélectionner."]
+    if _manquant(eligible["secteur"]).any():
+        raise ValueError("Chaque titre éligible doit avoir un secteur.")
+
+    warnings = []
+    if n_effectif < n:
+        warnings.append(f"{n} titres demandés, {n_effectif} titre(s) éligible(s) : N réduit à {n_effectif}.")
+
+    capacites = eligible["secteur"].value_counts()
+    # Decimal évite de perdre une place lorsque le produit devrait être entier.
+    limite = int(Decimal(str(plafond)) * n_effectif)
+    if capacites.clip(upper=limite).sum() < n_effectif:
+        limite = next(k for k in range(limite + 1, n_effectif + 1)
+                      if capacites.clip(upper=k).sum() >= n_effectif)
+        plafond_applique = limite / n_effectif
+        warnings.append(
+            f"Plafond sectoriel relâché de {plafond:.2%} à {plafond_applique:.2%} "
+            f"({limite} titre(s) par secteur pour {n_effectif} positions)."
+        )
+        plafond = plafond_applique
+
+    ordre = eligible.sort_values(["score", "rang_qualite", "id"], ascending=[False, False, True])
+    position_secteur = ordre.groupby("secteur", sort=False).cumcount()
+    selection = ordre.loc[position_secteur < limite].head(n_effectif).reset_index(drop=True)
+    return selection, n_effectif, plafond, warnings
+
+
+def apply_weight_caps(
+    weights: pd.Series, sectors: pd.Series, max_stock_weight: float, max_sector_weight: float,
+) -> tuple[pd.Series, float, float, list[str]]:
+    """Répartit 100 % du poids sous les plafonds, avec alignement des Series par ISIN.
+
+    Renvoie les poids, les plafonds titre et secteur appliqués, et les
+    avertissements. Si les poids positifs saturent avant d'atteindre 100 %,
+    le solde est partagé entre les poids initialement nuls encore admissibles.
+    Un plafond sectoriel infaisable à positions fixées lève une ValueError.
+    """
+    plafond_titre = _plafond(max_stock_weight, "max_stock_weight")
+    plafond_secteur = _plafond(max_sector_weight, "max_sector_weight")
+    if not weights.index.is_unique or not sectors.index.is_unique:
+        raise ValueError("Les ISIN des poids et des secteurs doivent être uniques.")
+    secteurs = sectors.reindex(weights.index)
+    if _manquant(secteurs).any():
+        raise ValueError("Chaque poids doit être associé à un secteur.")
+    if weights.empty:
+        return weights.astype(float), plafond_titre, plafond_secteur, []
+
+    base = pd.to_numeric(weights, errors="coerce").to_numpy(dtype=float, na_value=np.nan)
+    if not np.isfinite(base).all() or (base < 0).any() or not (base > 0).any():
+        raise ValueError("Les poids doivent être finis, non négatifs et contenir au moins un poids positif.")
+
+    warnings = []
+    minimum_titre = 1 / len(base)
+    if plafond_titre < minimum_titre:
+        warnings.append(f"Plafond par titre relevé de {plafond_titre:.2%} à {minimum_titre:.2%}.")
+        plafond_titre = minimum_titre
+
+    groupes, libelles = pd.factorize(secteurs, sort=False)
+    n_groupes = len(libelles)
+    capacites = np.minimum(plafond_titre * np.bincount(groupes), plafond_secteur)
+    if capacites.sum() < 1 - TOLERANCE_REPARTITION:
+        raise ValueError("Plafonds incompatibles : les capacités cumulées des secteurs sont inférieures à 100 %.")
+
+    # À chaque itération, avancer proportionnellement jusqu'à saturer un
+    # titre, un secteur, ou à investir tout le solde.
+    alloues = np.zeros(len(base))
+    solde = 1.0
+    while solde > TOLERANCE_REPARTITION:
+        marge_titre = plafond_titre - alloues
+        marge_secteur = plafond_secteur - np.bincount(groupes, weights=alloues, minlength=n_groupes)
+        libres = (marge_titre > TOLERANCE_REPARTITION) & (marge_secteur[groupes] > TOLERANCE_REPARTITION)
+        proportions = np.where(libres, base, 0.0)
+        if not libres.any():
+            if solde <= TOLERANCE:
+                break
+            raise ValueError("La redistribution des poids n'atteint pas 100 % sous les plafonds.")
+        if not proportions.any():
+            proportions = libres.astype(float)
+            message = "Solde réparti entre les titres de poids initial nul encore sous les plafonds."
+            if message not in warnings:
+                warnings.append(message)
+        proportions /= proportions.max()
+        proportions /= proportions.sum()
+
+        actifs = proportions > 0
+        par_secteur = np.bincount(groupes, weights=proportions, minlength=n_groupes)
+        actifs_secteur = par_secteur > 0
+        ajout = min(
+            solde, (marge_titre[actifs] / proportions[actifs]).min(),
+            (marge_secteur[actifs_secteur] / par_secteur[actifs_secteur]).min(),
+        )
+        alloues += ajout * proportions
+        solde = 1.0 - alloues.sum()
+
+    ajuste = pd.Series(alloues / alloues.sum(), index=weights.index, name=weights.name)
+    return ajuste, plafond_titre, plafond_secteur, warnings
+
+
+def validate_weights(portfolio: GarpPortfolio, filters: dict) -> None:
+    """Vérifie les poids, les plafonds appliqués et les secteurs/pays autorisés."""
+    table = portfolio.weights
+    if len(table) != portfolio.params["n_effective"]:
+        raise ValueError("Le nombre de positions ne correspond pas à N effectif.")
+    if table.empty:
+        return
+    if _manquant(table["id"]).any() or not table["id"].is_unique:
+        raise ValueError("Chaque position doit avoir un ISIN unique.")
+    poids = pd.to_numeric(table["weight_garp"], errors="coerce").to_numpy(dtype=float, na_value=np.nan)
+    if not np.isfinite(poids).all() or (poids < 0).any():
+        raise ValueError("Les poids doivent être finis et non négatifs.")
+    if abs(poids.sum() - 1) > TOLERANCE:
+        raise ValueError("La somme des poids doit valoir 1.")
+    if (poids > portfolio.params["max_stock_weight"] + TOLERANCE).any():
+        raise ValueError("Le plafond appliqué par titre est dépassé.")
+    secteurs = table["sector"]
+    if _manquant(secteurs).any():
+        raise ValueError("Le secteur est nécessaire pour valider chaque poids.")
+    poids_secteurs = pd.Series(poids, index=table.index).groupby(secteurs).sum()
+    if (poids_secteurs > portfolio.params["max_sector_weight"] + TOLERANCE).any():
+        raise ValueError("Le plafond sectoriel appliqué est dépassé.")
+
+    vue = table.rename(columns={"sector": "secteur", "country": "pays"})
+    if len(m1_garp.filtrer(vue, secteurs=filters.get("sectors"), pays=filters.get("countries"))) != len(table):
+        raise ValueError("Le portefeuille contient des titres hors des secteurs ou pays autorisés.")
+
+
+def _charger_facteurs(as_of: str, reference: pd.DataFrame) -> tuple[pd.DataFrame, list[str]]:
+    if reference.empty:
+        return pd.DataFrame(), []
+    tickers = reference["ticker"].dropna()
+    repetes = tickers[tickers.duplicated()].unique()
+    if not len(repetes):
+        return m1_garp.get_factor_table(as_of=as_of), []
+
+    # Plusieurs ISIN peuvent partager un ticker chez Yahoo. En demandant
+    # chaque ticker une fois, le moteur GARP reçoit une seule colonne de
+    # cours par symbole et classe toujours les ISIN de l'univers complet.
+    symboles = tickers.unique().tolist()
+    comptes, meta = m1_data.get_fundamentals(symboles)
+    cours = m1_data.get_prices(symboles)
+    devises = set(reference["devise"].dropna())
+    devises.update(meta.get("devise_comptes", pd.Series(dtype=str)).dropna())
+    devises.update(m1_garp.unite_de_cours(d)[0]
+                   for d in meta.get("devise_cours", pd.Series(dtype=str)).dropna())
+    fx = m1_data.get_fx(devises)
+    table = m1_garp.calculer_facteurs(reference, comptes, meta, cours, fx, as_of)
+    warning = f"Ticker Yahoo partagé par plusieurs ISIN : {', '.join(sorted(repetes))}. Série de cours partagée."
+    return table, [warning]
+
+
+def build_garp_portfolio(
+    as_of: str | date,
+    sectors: Sequence[str] | None = None,
+    countries: Sequence[str] | None = None,
+    n: int = 20,
+    max_stock_weight: float = 0.10,
+    max_sector_weight: float = 0.30,
+    factor_table: pd.DataFrame | None = None,
+    universe: pd.DataFrame | None = None,
+) -> GarpPortfolio:
+    """Construit le portefeuille à la date de décision, avec données injectables."""
+    try:
+        if isinstance(as_of, date):
+            as_of = date(as_of.year, as_of.month, as_of.day).isoformat()
+        if date.fromisoformat(as_of).isoformat() != as_of:
+            raise ValueError
+    except (ValueError, TypeError) as exc:
+        raise ValueError("as_of doit être une date au format YYYY-MM-DD.") from exc
+    n = _nombre_demande(n)
+    max_stock_weight = _plafond(max_stock_weight, "max_stock_weight")
+    max_sector_weight = _plafond(max_sector_weight, "max_sector_weight")
+    filters = {
+        "sectors": list(sectors) if sectors is not None else None,
+        "countries": list(countries) if countries is not None else None,
+    }
+
+    alertes_collecte = []
+    if factor_table is None:
+        reference = m1_data.get_universe()
+        factor_table, alertes_collecte = _charger_facteurs(as_of, reference)
+        if universe is None:
+            universe = reference
+    if not factor_table.empty and "date" in factor_table:
+        dates = pd.to_datetime(factor_table["date"], errors="coerce").dt.strftime("%Y-%m-%d")
+        if not dates.eq(as_of).fillna(False).all():
+            raise ValueError("Les dates du tableau GARP doivent correspondre à as_of.")
+    if universe is None:
+        universe = m1_data.get_universe()
+
+    eligible, excluded, warnings = get_eligible_universe(factor_table, universe, **filters)
+    selection, n_effectif, plafond_secteur, alertes_selection = select_top_n(eligible, n, max_sector_weight)
+    if n_effectif:
+        warnings.extend(alertes_selection)
+    if "avertissement" in factor_table:
+        warnings.extend(factor_table["avertissement"].dropna().unique())
+
+    secteurs_selection = selection.set_index("id")["secteur"]
+    equipondere = pd.Series(index=secteurs_selection.index, dtype=float, name="weight_garp")
+    if n_effectif:
+        equipondere[:] = 1 / n_effectif
+    ajustes, plafond_titre, plafond_secteur, alertes_poids = apply_weight_caps(
+        equipondere, secteurs_selection, max_stock_weight, plafond_secteur,
+    )
+    table = selection.assign(weight_garp=selection["id"].map(ajustes)).rename(columns={
+        "nom": "name", "pays": "country", "secteur": "sector", "score": "garp_score", "rang": "rank",
+    })
+    params = {
+        "as_of": as_of, **filters, "n_requested": n, "n_effective": n_effectif,
+        "max_stock_weight_requested": max_stock_weight,
+        "max_sector_weight_requested": max_sector_weight,
+        "max_stock_weight": plafond_titre, "max_sector_weight": plafond_secteur,
+    }
+    portfolio = GarpPortfolio(table[COLONNES_POIDS], params, alertes_collecte + warnings + alertes_poids, excluded)
+    validate_weights(portfolio, filters)
+    return portfolio
