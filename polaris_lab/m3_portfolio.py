@@ -64,6 +64,46 @@ disponibles à la date de décision avec leurs statuts du membre 2.
         resultat.params["as_of"], sector_allocations=comparaison["by_sector"],
         macro_series=series_macro,
     )
+
+Risque des positions actuelles
+------------------------------
+Le risque est une analyse rétrospective des positions actuelles. Les poids
+de la date de décision sont appliqués aux rendements passés à poids
+constants, avec un biais du survivant. Les clôtures des titres sont non
+ajustées des dividendes. Le benchmark capitalisant les réinvestit.
+
+La covariance échantillonnale est annualisée par 252 et la volatilité
+du portefeuille vaut racine(w.T @ cov @ w). La VaR et l'ES à 95 % en
+pertes signées sont quotidiennes. Le drawdown est la plus forte perte
+depuis un sommet de la valeur cumulée, initialisée à 1. Le tracking error
+est la volatilité annualisée des rendements actifs, le bêta est la
+covariance au benchmark divisée par sa variance. La diversification
+rapporte la moyenne pondérée des volatilités au risque du portefeuille.
+Les contributions d'Euler peuvent être négatives et leur somme vaut la
+volatilité. Les parts du risque sont indéfinies à volatilité nulle.
+
+Conventions pour le backtest
+----------------------------
+Utiliser les clôtures et des rendements simples quotidiens en euros.
+Pour chaque clôture locale, diviser le cours par le facteur de sous-unité
+de m1_garp.unite_de_cours, puis par les unités de devise pour un euro.
+La table GARP contient parfois la devise déjà normalisée. Les métadonnées
+du membre 1 permettent alors de retrouver la sous-unité de cotation.
+Retenir les observations à date de décision au plus tard pour estimer le
+risque. Aligner les clôtures en euros sur les séances du benchmark avec
+report en avant pendant au plus trois jours calendaires. L'alignement du
+change fourni par le membre 1 applique la même tolérance sur les dates
+de sa série, dont certaines valeurs ont déjà été reportées à la source.
+Conserver les autres trous. Calculer les rendements entre deux clôtures
+successives de ce calendrier, puis retenir les 252, 504 ou 756 dernières
+séances de rendement selon l'horizon, dans la limite des dates disponibles.
+Pour les mesures de risque, écarter un titre qui couvre moins de 80 % des
+séances de cette fenêtre effective. Rapporter la fraction de capital
+couverte, renormaliser les poids retenus et utiliser les mêmes dates
+complètes pour les titres retenus et le benchmark. Annualiser par 252.
+En simulation, le membre 4 utilisera les poids calculés à chaque date et
+les appliquera aux rendements ultérieurs. Ici les poids actuels décrivent
+une sensibilité rétrospective des positions.
 """
 
 from __future__ import annotations
@@ -93,6 +133,11 @@ SECTEURS_ICB_VERS_GICS = {"Telecommunications": "Communication Services"}
 COLONNES_INDICE = ["poids_indice", "secteur", "pays"]
 TOLERANCE = 1e-9
 TOLERANCE_REPARTITION = 1e-12
+SEANCES_ANNUELLES = 252
+COUVERTURE_MIN_RISQUE = 0.80
+REPORT_COURS = pd.Timedelta(days=3)
+ANALYSE_RISQUE = "Analyse rétrospective du risque des positions actuelles à poids constants."
+COLONNES_POSITIONS = ["id", "ticker", "name", "sector", "country"]
 
 
 @dataclass
@@ -573,8 +618,7 @@ def compute_exposures(weights: pd.DataFrame, weight_col: str = "weight_garp") ->
     avec avertissement. Une catégorie absente garde sa masse dans « Non
     renseigné ». Le portefeuille vide a un HHI et un nombre effectif nuls.
     """
-    colonnes_titre = ["id", "ticker", "name", "sector", "country"]
-    table = weights.reindex(columns=[*colonnes_titre, weight_col]).rename(columns={weight_col: "weight"})
+    table = weights.reindex(columns=[*COLONNES_POSITIONS, weight_col]).rename(columns={weight_col: "weight"})
     table, warnings = _normaliser_poids(table, weight_col)
     if not table["id"].is_unique:
         raise ValueError("Les expositions attendent une seule ligne par ISIN.")
@@ -746,4 +790,325 @@ def explain_macro_tilts(
         "contributions": contributions[cols_contrib].reset_index(drop=True),
         "explanations": pd.DataFrame(explications, columns=cols_explications),
         "warnings": warnings,
+    }
+
+
+def _clotures_valides(prix, as_of):
+    """Ramène les cours positifs aux dates de séance et coupe à la date de décision."""
+    dates = pd.DatetimeIndex(pd.to_datetime(prix.index)).tz_localize(None).normalize()
+    prix = prix.set_axis(dates, axis=0)
+    if as_of is not None:
+        limite = pd.Timestamp(as_of)
+        if pd.isna(limite):
+            raise ValueError("as_of doit être une date de décision valide.")
+        limite = limite.tz_localize(None).normalize()
+        prix = prix.loc[prix.index <= limite]
+    if not prix.index.is_unique:
+        raise ValueError("Les cours doivent contenir au plus une clôture par date.")
+    prix = prix.sort_index()
+    numeriques = (prix.apply(pd.to_numeric, errors="coerce") if isinstance(prix, pd.DataFrame)
+                  else pd.to_numeric(prix, errors="coerce"))
+    return numeriques.where(np.isfinite(numeriques) & numeriques.gt(0))
+
+
+def get_risk_prices(
+    tickers: Sequence[str],
+    factor_table: pd.DataFrame,
+    as_of: str | date,
+    *,
+    benchmark_prices: pd.Series | None = None,
+) -> dict:
+    """Charge les cours EUR alignés et renvoie prices, benchmark_prices et warnings."""
+    symboles = sorted(set(tickers))
+    benchmark = (m1_data.get_benchmark_prices() if benchmark_prices is None else benchmark_prices)
+    benchmark = _clotures_valides(benchmark, as_of).dropna()
+    warnings = []
+    if benchmark.empty:
+        warnings.append("Cours du benchmark indisponibles. Le calendrier des titres est utilisé.")
+    if not symboles:
+        return {"prices": pd.DataFrame(index=benchmark.index), "benchmark_prices": benchmark,
+                "warnings": warnings, "analysis_type": ANALYSE_RISQUE}
+
+    # Sur un cache périmé, get_prices remplace le fichier des cours
+    # par la liste téléchargée. Garder toutes les colonnes déjà collectées.
+    cache_cours = m1_data.CACHE / "cours.pkl"
+    a_charger = symboles
+    if cache_cours.is_file():
+        existants = pd.read_pickle(cache_cours).columns
+        a_charger = sorted(set(symboles).union(existants))
+    cours = _clotures_valides(m1_data.get_prices(a_charger).reindex(columns=symboles), as_of)
+
+    devises_table = factor_table.reindex(columns=["ticker", "devise_cours"])
+    devises_table = devises_table.loc[~_manquant(devises_table["devise_cours"])]
+    devises_table = devises_table.loc[devises_table["ticker"].isin(symboles)]
+    usages = {}
+    for ticker, devises in devises_table.groupby("ticker")["devise_cours"]:
+        conventions = {m1_garp.unite_de_cours(devise) for devise in devises.unique()}
+        if len(conventions) == 1:
+            usages[ticker] = conventions.pop()
+
+    # m1_garp enregistre GBP (et non GBp) après avoir divisé le cours
+    # ponctuel. Le cache de métadonnées conserve l'unité brute de Yahoo.
+    cache_meta = m1_data.CACHE / "meta.pkl"
+    devises_avec_sous_unite = {devise for devise, _ in m1_garp.SOUS_UNITES.values()}
+    a_verifier = [ticker for ticker, (devise, diviseur) in usages.items()
+                  if devise in devises_avec_sous_unite and diviseur == 1]
+    if a_verifier and cache_meta.is_file():
+        meta = pd.read_pickle(cache_meta).reindex(columns=["ticker", "devise_cours"])
+        meta = meta.loc[meta["ticker"].isin(a_verifier) & ~_manquant(meta["devise_cours"])]
+        for ticker, devises in meta.groupby("ticker")["devise_cours"]:
+            conventions = {m1_garp.unite_de_cours(devise) for devise in devises.unique()}
+            if len(conventions) == 1:
+                devise, diviseur = conventions.pop()
+                if devise == usages[ticker][0]:
+                    usages[ticker] = (devise, diviseur)
+
+    inconnus = sorted(set(symboles).difference(usages))
+    if inconnus:
+        warnings.append("Devise de cotation absente ou ambiguë pour " + ", ".join(inconnus) + ".")
+
+    devises_fx = {devise for devise, _ in usages.values()} - {"EUR"}
+    fx = _clotures_valides(m1_data.get_fx(devises_fx), as_of) if devises_fx else pd.DataFrame()
+    sans_change = sorted(devise for devise in devises_fx if devise not in fx or not fx[devise].notna().any())
+    if sans_change:
+        warnings.append("Historique de change indisponible pour " + ", ".join(sans_change) + ".")
+
+    calendrier = benchmark.index if not benchmark.empty else cours.index
+    euros = pd.DataFrame(index=calendrier, columns=symboles, dtype=float)
+    for ticker, (devise, diviseur) in usages.items():
+        clotures = cours[ticker].dropna() / diviseur
+        if devise in sans_change:
+            continue
+        if devise != "EUR":
+            taux = fx[devise].dropna().reindex(clotures.index, method="ffill", tolerance=REPORT_COURS)
+            clotures = (clotures / taux).dropna()
+        euros[ticker] = clotures.reindex(calendrier, method="ffill", tolerance=REPORT_COURS)
+    return {"prices": euros, "benchmark_prices": benchmark, "warnings": warnings, "analysis_type": ANALYSE_RISQUE}
+
+
+def risk_contributions(weights: pd.DataFrame, cov: pd.DataFrame) -> dict:
+    """Décompose la volatilité, avec cov indexée par ticker et weight ou weight_garp."""
+    colonne = "weight" if "weight" in weights else "weight_garp"
+    titres = weights.reindex(columns=[*COLONNES_POSITIONS, colonne]).rename(columns={colonne: "weight"})
+    titres, warnings = _normaliser_poids(titres, colonne)
+    tickers = titres["ticker"]
+    if _manquant(tickers).any() or not tickers.is_unique:
+        raise ValueError("Les contributions au risque attendent un ticker unique par position.")
+    matrice = cov.reindex(index=tickers, columns=tickers).to_numpy(dtype=float, na_value=np.nan)
+    if not np.isfinite(matrice).all():
+        raise ValueError("La covariance doit couvrir tous les tickers retenus.")
+    w = titres["weight"].to_numpy(dtype=float)
+    produit = matrice @ w
+    sigma = float(np.sqrt(max(0.0, w @ produit))) if len(w) else np.nan
+    marginale = produit / sigma if sigma > 0 else np.full(len(w), np.nan)
+    contribution = w * marginale
+    part_risque = contribution / sigma if sigma > 0 else marginale
+    titres = titres.assign(
+        marginal_contribution=marginale, risk_contribution=contribution,
+        risk_share=part_risque, risk_share_minus_weight=part_risque - w,
+    ).sort_values(["risk_share", "ticker"], ascending=[False, True], ignore_index=True)
+
+    groupes = {}
+    colonnes = ["weight", "risk_contribution", "risk_share", "risk_share_minus_weight"]
+    for dimension in ("sector", "country"):
+        etiquettes = titres[dimension].astype("string")
+        cles = etiquettes.mask(_manquant(etiquettes), "Non renseigné")
+        groupe = titres.groupby(cles)[colonnes].sum(min_count=1).rename_axis(dimension).reset_index()
+        groupes[f"by_{dimension}"] = groupe.sort_values(
+            ["risk_share", dimension], ascending=[False, True], ignore_index=True,
+        )
+    return {"by_stock": titres, **groupes, "volatility": sigma, "warnings": warnings,
+            "analysis_type": ANALYSE_RISQUE}
+
+
+def _periode_rendements(rendements: pd.Series) -> dict:
+    return {
+        "start": rendements.index[0].date().isoformat() if len(rendements) else None,
+        "end": rendements.index[-1].date().isoformat() if len(rendements) else None,
+        "n_obs": len(rendements),
+    }
+
+
+def _mesures_rendements(rendements: pd.Series) -> dict:
+    if len(rendements) < 2:
+        return dict.fromkeys(("volatility", "var_95", "expected_shortfall_95", "max_drawdown"), np.nan)
+    seuil = rendements.quantile(0.05)
+    valeur = np.r_[1.0, (1 + rendements).cumprod().to_numpy()]
+    return {
+        "volatility": float(rendements.std(ddof=1) * np.sqrt(SEANCES_ANNUELLES)),
+        "var_95": float(-seuil),
+        "expected_shortfall_95": float(-rendements.loc[rendements <= seuil].mean()),
+        "max_drawdown": float((1 - valeur / np.maximum.accumulate(valeur)).max()),
+    }
+
+
+def compute_risk(
+    weights: pd.DataFrame,
+    prices: pd.DataFrame,
+    benchmark_prices: pd.Series | None = None,
+    as_of: str | date | None = None,
+    window: int = 252,
+    weight_col: str = "weight_garp",
+) -> dict:
+    """Estime le risque rétrospectif sur des clôtures EUR déjà alignées.
+
+    Les colonnes de prices sont les tickers. Quand un benchmark est fourni,
+    ses séances définissent le calendrier. Les trous résiduels restent
+    manquants. Sans as_of, la dernière date disponible termine la fenêtre.
+    """
+    if isinstance(window, bool) or not isinstance(window, Integral) or window < 2:
+        raise ValueError("window doit représenter au moins deux séances de rendement.")
+    positions = weights.reindex(columns=[*COLONNES_POSITIONS, weight_col]).rename(columns={weight_col: "weight"})
+    positions = positions.sort_values("ticker", ignore_index=True)
+    positions, warnings = _normaliser_poids(positions, weight_col)
+    if _manquant(positions["ticker"]).any() or not positions["ticker"].is_unique:
+        raise ValueError("Les risques attendent un ticker unique par position.")
+    benchmark = (_clotures_valides(benchmark_prices, as_of).dropna()
+                 if benchmark_prices is not None else pd.Series(dtype=float))
+    if benchmark_prices is not None and benchmark.empty:
+        warnings.append("Cours du benchmark indisponibles sur la période.")
+    cours = _clotures_valides(prices, as_of).reindex(columns=positions["ticker"])
+    if not benchmark.empty:
+        cours = cours.reindex(benchmark.index)
+    rendements = cours.pct_change(fill_method=None).iloc[1:].tail(window)
+    rendements_bench = benchmark.pct_change(fill_method=None).dropna().tail(window)
+    if len(rendements) < window:
+        warnings.append(f"Fenêtre de {window} séances réduite à {len(rendements)} séances de rendement disponibles.")
+
+    fractions = rendements.notna().mean()
+    historique = positions.assign(history_coverage=positions["ticker"].map(fractions).fillna(0.0))
+    suffisants = historique["history_coverage"].ge(COUVERTURE_MIN_RISQUE)
+    exclus = historique.loc[~suffisants].reset_index(drop=True)
+    retenus = historique.loc[suffisants].copy()
+    couverture = float(retenus["weight"].sum())
+    if not exclus.empty:
+        tickers_exclus = ", ".join(sorted(exclus["ticker"]))
+        warnings.append(f"Historique inférieur à 80 % pour {tickers_exclus}. Capital couvert {couverture:.2%}.")
+    if couverture > 0:
+        retenus["weight"] /= couverture
+    else:
+        retenus = retenus.iloc[:0]
+
+    echantillon = rendements[retenus["ticker"].tolist()].dropna() if couverture > 0 else rendements.iloc[:0, :0]
+    if couverture > 0 and len(echantillon) < len(rendements):
+        n_manquantes = len(rendements) - len(echantillon)
+        warnings.append(f"{n_manquantes} séance(s) retirée(s) faute de rendements communs.")
+    rendements_portefeuille = echantillon.mul(retenus.set_index("ticker")["weight"], axis=1).sum(axis=1)
+    rendements_portefeuille.name = "portfolio_return"
+    cov = pd.DataFrame(dtype=float)
+    volatilites = pd.Series(dtype=float, name="volatility")
+    correlation_moyenne = diversification = np.nan
+    if len(echantillon) >= 2:
+        cov = echantillon.cov() * SEANCES_ANNUELLES
+        volatilites = pd.Series(np.sqrt(np.diag(cov)), index=cov.index, name="volatility")
+        contributions = risk_contributions(retenus, cov)
+        sigma = contributions["volatility"]
+        if sigma > 0:
+            diversification = float(volatilites.dot(retenus.set_index("ticker")["weight"]) / sigma)
+        correlations = echantillon.corr().to_numpy()
+        paires = correlations[np.triu_indices(len(correlations), k=1)]
+        paires = paires[np.isfinite(paires)]
+        if len(paires):
+            correlation_moyenne = float(paires.mean())
+    else:
+        contributions = risk_contributions(retenus.iloc[:0], cov)
+        warnings.append("Moins de deux rendements communs disponibles pour estimer le risque.")
+
+    mesures = _mesures_rendements(rendements_portefeuille)
+    mesures.update(volatility=contributions["volatility"], diversification_ratio=diversification,
+                   mean_correlation=correlation_moyenne)
+    mesures.update(benchmark_volatility=np.nan, beta=np.nan, correlation_benchmark=np.nan, tracking_error=np.nan)
+    if len(rendements_portefeuille) and not rendements_bench.empty:
+        rendements_bench = rendements_bench.reindex(rendements_portefeuille.index)
+    mesures_bench = _mesures_rendements(rendements_bench)
+    if len(rendements_portefeuille) >= 2 and len(rendements_bench) >= 2:
+        benchmark_var = rendements_bench.var(ddof=1)
+        mesures["benchmark_volatility"] = mesures_bench["volatility"]
+        mesures["tracking_error"] = float(
+            (rendements_portefeuille - rendements_bench).std(ddof=1) * np.sqrt(SEANCES_ANNUELLES)
+        )
+        if benchmark_var > 0:
+            mesures["beta"] = float(rendements_portefeuille.cov(rendements_bench) / benchmark_var)
+            if mesures["volatility"] > 0:
+                mesures["correlation_benchmark"] = float(rendements_portefeuille.corr(rendements_bench))
+
+    return {
+        "analysis_type": ANALYSE_RISQUE, "period": _periode_rendements(rendements_portefeuille),
+        "coverage": couverture, "history_coverage": historique, "excluded": exclus, "weights": retenus,
+        "metrics": mesures, "covariance": cov, "stock_volatility": volatilites,
+        "returns": rendements_portefeuille, "contributions": contributions,
+        "benchmark": {"metrics": mesures_bench, "period": _periode_rendements(rendements_bench),
+                      "returns": rendements_bench},
+        "warnings": warnings,
+    }
+
+
+def compare_risk(
+    portfolio_result: GarpPortfolio,
+    factor_table: pd.DataFrame,
+    as_of: str | date | None = None,
+    window: int = 252,
+    prices: pd.DataFrame | None = None,
+    benchmark_prices: pd.Series | None = None,
+) -> dict:
+    """Compare le risque rétrospectif. Le nombre effectif du benchmark vient de ses constituants.
+
+    Les mesures de risque du benchmark utilisent la série unique de son ETF.
+    Son ratio de diversification et la corrélation moyenne entre titres sont
+    non applicables et représentés par NaN.
+    """
+    date_decision = portfolio_result.params["as_of"] if as_of is None else as_of
+    table = portfolio_result.weights
+    warnings = list(portfolio_result.warnings)
+    if prices is None:
+        chargement = get_risk_prices(table["ticker"].tolist(), factor_table, date_decision,
+                                     benchmark_prices=benchmark_prices)
+        prices = chargement["prices"]
+        benchmark_prices = chargement["benchmark_prices"]
+        warnings.extend(chargement["warnings"])
+    if benchmark_prices is None:
+        warnings.append("Cours du benchmark non fournis pour la comparaison.")
+
+    risques = {}
+    synthese = {}
+    principaux = {}
+    secteurs = {}
+    indicateurs = [
+        "volatility", "tracking_error", "beta", "correlation_benchmark", "var_95",
+        "expected_shortfall_95", "max_drawdown", "diversification_ratio", "effective_n",
+        "mean_correlation", "start", "end", "n_obs", "coverage",
+    ]
+    for nom, colonne in (("garp", "weight_garp"), ("garp_macro", "weight_garp_macro")):
+        risque = compute_risk(table, prices, benchmark_prices, date_decision, window, colonne)
+        risques[nom] = risque
+        effective_n = compute_exposures(risque["weights"], weight_col="weight")["concentration"]["effective_n"]
+        synthese[nom] = dict(risque["metrics"], **risque["period"],
+                             coverage=risque["coverage"], effective_n=effective_n)
+        principaux[nom] = risque["contributions"]["by_stock"].dropna(subset=["risk_share"]).head(5)
+        secteurs[nom] = risque["contributions"]["by_sector"]
+        warnings.extend(risque["warnings"])
+
+    benchmark = risques["garp"]["benchmark"]
+    has_returns = benchmark["period"]["n_obs"] >= 2
+    variance_positive = benchmark["metrics"]["volatility"] > 0
+    source_indice = portfolio_result.benchmark_source
+    if source_indice is None and set(COLONNES_INDICE).issubset(factor_table.columns):
+        source_indice = factor_table
+    effectif_indice = np.nan
+    if source_indice is not None and not source_indice.empty:
+        indice = source_indice.rename(columns={"secteur": "sector", "pays": "country"})
+        concentration = compute_exposures(indice.assign(id=range(len(indice))), weight_col="poids_indice")
+        if not concentration["by_stock"].empty:
+            effectif_indice = concentration["concentration"]["effective_n"]
+    synthese["benchmark"] = dict(
+        benchmark["metrics"], **benchmark["period"], coverage=1.0 if has_returns else np.nan,
+        effective_n=effectif_indice,
+        tracking_error=0.0 if has_returns else np.nan,
+        beta=1.0 if variance_positive else np.nan, correlation_benchmark=1.0 if variance_positive else np.nan,
+        diversification_ratio=np.nan, mean_correlation=np.nan,
+    )
+    tableau = pd.DataFrame(synthese).reindex(indicateurs).rename_axis("indicator").reset_index()
+    return {
+        "analysis_type": ANALYSE_RISQUE, "summary": tableau, "top_contributors": principaux,
+        "sector_contributions": secteurs, "risks": risques, "warnings": list(dict.fromkeys(warnings)),
     }
