@@ -108,7 +108,7 @@ une sensibilité rétrospective des positions.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
@@ -388,6 +388,21 @@ def validate_weights(portfolio: GarpPortfolio, filters: dict, *, weight_column: 
         raise ValueError("Le portefeuille contient des titres hors des secteurs ou pays autorisés.")
 
 
+def _charger_sources_facteurs(reference: pd.DataFrame) -> tuple[pd.DataFrame, ...]:
+    # Plusieurs ISIN peuvent partager un ticker chez Yahoo. En demandant
+    # chaque ticker une fois, le moteur GARP reçoit une seule colonne de
+    # cours par symbole et classe toujours les ISIN de l'univers complet.
+    symboles = reference["ticker"].dropna().unique().tolist()
+    comptes, meta = m1_data.get_fundamentals(symboles)
+    cours = m1_data.get_prices(symboles)
+    devises = set(reference["devise"].dropna())
+    devises.update(meta.get("devise_comptes", pd.Series(dtype=str)).dropna())
+    devises.update(m1_garp.unite_de_cours(d)[0]
+                   for d in meta.get("devise_cours", pd.Series(dtype=str)).dropna())
+    fx = m1_data.get_fx(devises)
+    return comptes, meta, cours, fx
+
+
 def _charger_facteurs(as_of: str, reference: pd.DataFrame) -> tuple[pd.DataFrame, list[str]]:
     if reference.empty:
         return pd.DataFrame(), []
@@ -396,17 +411,7 @@ def _charger_facteurs(as_of: str, reference: pd.DataFrame) -> tuple[pd.DataFrame
     if not len(repetes):
         return m1_garp.get_factor_table(as_of=as_of), []
 
-    # Plusieurs ISIN peuvent partager un ticker chez Yahoo. En demandant
-    # chaque ticker une fois, le moteur GARP reçoit une seule colonne de
-    # cours par symbole et classe toujours les ISIN de l'univers complet.
-    symboles = tickers.unique().tolist()
-    comptes, meta = m1_data.get_fundamentals(symboles)
-    cours = m1_data.get_prices(symboles)
-    devises = set(reference["devise"].dropna())
-    devises.update(meta.get("devise_comptes", pd.Series(dtype=str)).dropna())
-    devises.update(m1_garp.unite_de_cours(d)[0]
-                   for d in meta.get("devise_cours", pd.Series(dtype=str)).dropna())
-    fx = m1_data.get_fx(devises)
+    comptes, meta, cours, fx = _charger_sources_facteurs(reference)
     table = m1_garp.calculer_facteurs(reference, comptes, meta, cours, fx, as_of)
     warning = f"Ticker Yahoo partagé par plusieurs ISIN : {', '.join(sorted(repetes))}. Série de cours partagée."
     return table, [warning]
@@ -509,7 +514,7 @@ def attach_sector_tilts(
         try:
             sector_tilts = me.get_sector_tilts(as_of, series=macro_series, mode=macro_mode)
         except me.MacroDataError:
-            warnings.append("Données macro indisponibles. Les poids GARP sont repris.")
+            warnings.append("Données macro indisponibles. Les poids de base sont repris.")
             return table.assign(sector_tilt=0.0), warnings
 
     if not sector_tilts.index.is_unique:
@@ -522,6 +527,17 @@ def attach_sector_tilts(
     if len(absents):
         warnings.append(f"Tilts macro indisponibles, tilt neutre : {', '.join(sorted(absents))}.")
     return table.assign(sector_tilt=joints.fillna(0.0)), warnings
+
+
+def _ajuster_poids_macro(poids: pd.Series, tilts: pd.Series, lam: float) -> tuple[pd.Series, list[str]]:
+    if lam == 0 or poids.empty:
+        return poids, []
+    multiplicateurs = 1 + lam * tilts
+    bruts = poids * multiplicateurs
+    somme = bruts.sum()
+    if somme == 0:
+        return poids, ["Les poids macro bruts sont tous nuls. Les poids de base sont repris."]
+    return (bruts / somme if multiplicateurs.nunique() > 1 else poids), []
 
 
 def build_portfolio(
@@ -550,27 +566,21 @@ def build_portfolio(
         macro_series=macro_series, macro_mode=macro_mode,
     )
     params = {**garp.params, "lam": lam, "macro_mode": macro_mode}
-    warnings = garp.warnings + alertes_macro
-    table["weight_garp_macro"] = table["weight_garp"]
+    par_isin = table.set_index("id")
+    base = par_isin["weight_garp"]
+    normalises, alertes_ajustement = _ajuster_poids_macro(base, par_isin["sector_tilt"], lam)
+    warnings = garp.warnings + alertes_macro + alertes_ajustement
+    ajustes = normalises
+    if not normalises.equals(base):
+        ajustes, plafond_titre, plafond_secteur, alertes_poids = apply_weight_caps(
+            normalises, par_isin["sector"], params["max_stock_weight"], params["max_sector_weight"],
+        )
+        params.update(max_stock_weight=plafond_titre, max_sector_weight=plafond_secteur)
+        warnings.extend(alertes_poids)
+        if not np.allclose(ajustes, normalises, rtol=0, atol=TOLERANCE):
+            warnings.append("Les plafonds ont modifié les poids normalisés et atténué certains tilts macro.")
 
-    if lam > 0 and not table.empty:
-        par_isin = table.set_index("id")
-        multiplicateurs = 1 + lam * par_isin["sector_tilt"]
-        bruts = par_isin["weight_garp"] * multiplicateurs
-        somme_brute = bruts.sum()
-        if somme_brute == 0:
-            warnings.append("Les poids macro bruts sont tous nuls. Les poids GARP sont repris.")
-        elif multiplicateurs.nunique() > 1:
-            normalises = bruts / somme_brute
-            ajustes, plafond_titre, plafond_secteur, alertes_poids = apply_weight_caps(
-                normalises, par_isin["sector"], params["max_stock_weight"], params["max_sector_weight"],
-            )
-            params.update(max_stock_weight=plafond_titre, max_sector_weight=plafond_secteur)
-            warnings.extend(alertes_poids)
-            if not np.allclose(ajustes, normalises, rtol=0, atol=TOLERANCE):
-                warnings.append("Les plafonds ont modifié les poids normalisés et atténué certains tilts macro.")
-            table["weight_garp_macro"] = table["id"].map(ajustes)
-
+    table["weight_garp_macro"] = table["id"].map(ajustes)
     table["weight_diff"] = table["weight_garp_macro"] - table["weight_garp"]
     portfolio = GarpPortfolio(table[COLONNES_POIDS_MACRO], params, warnings, garp.excluded, garp.benchmark_source)
     validate_weights(portfolio, garp.params, weight_column="weight_garp_macro")
@@ -1112,3 +1122,182 @@ def compare_risk(
         "analysis_type": ANALYSE_RISQUE, "summary": tableau, "top_contributors": principaux,
         "sector_contributions": secteurs, "risks": risques, "warnings": list(dict.fromkeys(warnings)),
     }
+
+
+COLONNES_HISTORIQUE = [
+    "date", "id", "ticker", "sector", "country", "weight_garp", "weight_garp_macro", "sector_tilt",
+]
+COLONNES_DIAGNOSTIC_HISTORIQUE = [
+    "date", "n_effectif", "n_macro_signals", "active_share", "n_warnings", "point_in_time",
+    "avertissement", "warnings",
+]
+COLONNES_ALLOCATION_SECTORIELLE = ["date", "sector", "etf_ticker", "weight_base", "tilt", "weight_macro"]
+
+
+def _dates_decision(dates: Iterable[str | date]) -> list[str]:
+    dates = [pd.Timestamp(d) for d in dates]
+    if any(pd.isna(d) for d in dates):
+        raise ValueError("Chaque date de décision doit être renseignée.")
+    return sorted({d.date().isoformat() for d in dates})
+
+
+def _series_macro_historique(serie: pd.DataFrame | None, mode: str) -> tuple[pd.DataFrame, list[str]]:
+    if serie is not None:
+        return serie, []
+    try:
+        return me.load_macro_data(mode=mode)[0], []
+    except me.MacroDataError:
+        vide = pd.DataFrame(columns=["indicator", "observation_date", "release_date", "value"])
+        return vide, ["Données macro indisponibles. Les poids de base sont repris."]
+
+
+def _charger_historique_facteurs(dates: list[str], convention: str) -> pd.DataFrame:
+    univers = m1_data.get_universe()
+    if univers.empty:
+        return pd.DataFrame()
+    if univers["ticker"].dropna().is_unique:
+        return m1_garp.get_historical_factors(dates, convention=convention)
+
+    # Même contournement qu'à date unique pour les colonnes de cours en
+    # doublon. Les sources sont chargées une fois, le membre 1 calcule les scores.
+    sources = _charger_sources_facteurs(univers)
+    tables = [m1_garp.calculer_facteurs(univers, *sources, d, convention) for d in dates]
+    return pd.concat(tables, ignore_index=True).assign(
+        point_in_time=False, avertissement=m1_garp.AVERTISSEMENT_HISTORIQUE,
+    )
+
+
+def build_portfolio_history(
+    dates: Iterable[str | date],
+    sectors: Sequence[str] | None = None,
+    countries: Sequence[str] | None = None,
+    n: int = 20,
+    lam: float = 0.5,
+    max_stock_weight: float = 0.10,
+    max_sector_weight: float = 0.30,
+    convention: str = "mixte",
+    factor_history: pd.DataFrame | None = None,
+    macro_series: pd.DataFrame | None = None,
+    macro_mode: str = "live",
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Renvoie les poids datés et les diagnostics des dates distinctes, triées.
+
+    La table GARP complète de chaque date sert aussi d'univers injecté.
+    Pour la provenance historique, une valeur point_in_time=True doit être
+    explicitement fournie pour toutes les lignes de la date. Consultez
+    l'avertissement du membre 1 avant d'utiliser les poids.
+    """
+    dates = _dates_decision(dates)
+    if not dates:
+        return pd.DataFrame(columns=COLONNES_HISTORIQUE), pd.DataFrame(columns=COLONNES_DIAGNOSTIC_HISTORIQUE)
+    n = _nombre_demande(n)
+    lam = _plafond(lam, "lam")
+    max_stock_weight = _plafond(max_stock_weight, "max_stock_weight")
+    max_sector_weight = _plafond(max_sector_weight, "max_sector_weight")
+    if factor_history is None:
+        factor_history = _charger_historique_facteurs(dates, convention)
+    snapshots = {}
+    if not factor_history.empty:
+        jours = pd.to_datetime(factor_history["date"]).dt.strftime("%Y-%m-%d")
+        snapshots = dict(tuple(factor_history.groupby(jours, sort=False)))
+    serie, alertes_macro = _series_macro_historique(macro_series, macro_mode)
+    filtres = {"sectors": None if sectors is None else tuple(sectors),
+               "countries": None if countries is None else tuple(countries)}
+
+    poids_dates, diagnostics = [], []
+    for jour in dates:
+        facteurs = snapshots.get(jour, pd.DataFrame())
+        portefeuille = build_portfolio(
+            jour, **filtres, n=n, lam=lam, max_stock_weight=max_stock_weight,
+            max_sector_weight=max_sector_weight, factor_table=facteurs, universe=facteurs,
+            macro_series=serie, macro_mode=macro_mode,
+        )
+        weights = portefeuille.weights
+        if not weights.empty:
+            poids_dates.append(weights.assign(date=jour)[COLONNES_HISTORIQUE])
+        flags = facteurs.get("point_in_time", pd.Series(dtype=bool))
+        pit = bool(len(flags) and flags.eq(True).fillna(False).all())
+        messages_m1 = facteurs.get("avertissement", pd.Series(dtype=str)).dropna()
+        avertissement = " ".join(dict.fromkeys(messages_m1))
+        signaux = me.get_macro_signals(jour, series=serie, mode=macro_mode)
+        n_signaux = int(signaux["status"].eq("ok").sum())
+        warnings = portefeuille.warnings + alertes_macro
+        if not n_signaux and not alertes_macro:
+            warnings.append("Aucun signal macro utilisable à cette date.")
+        if weights.empty:
+            warnings.append("Portefeuille historique vide à cette date.")
+        if not pit and not avertissement:
+            avertissement = "Provenance point-in-time des facteurs GARP non confirmée."
+            warnings.append(avertissement)
+        warnings = list(dict.fromkeys(w for w in warnings if w and w.strip()))
+        diagnostics.append({
+            "date": jour, "n_effectif": portefeuille.params["n_effective"],
+            "n_macro_signals": n_signaux, "active_share": compare_allocations(portefeuille)["active_share"],
+            "n_warnings": len(warnings), "point_in_time": pit, "avertissement": avertissement, "warnings": warnings,
+        })
+    historique = (pd.concat(poids_dates, ignore_index=True) if poids_dates
+                  else pd.DataFrame(columns=COLONNES_HISTORIQUE))
+    return historique, pd.DataFrame(diagnostics, columns=COLONNES_DIAGNOSTIC_HISTORIQUE)
+
+
+def build_sector_allocation(
+    as_of: str | date,
+    lam: float = 0.5,
+    base: str = "equal",
+    max_sector_weight: float | None = None,
+    macro_series: pd.DataFrame | None = None,
+    macro_mode: str = "live",
+) -> pd.DataFrame:
+    """Construit les poids des ETF sectoriels à partir d'une base équipondérée.
+
+    Les avertissements et le plafond appliqué sont disponibles dans attrs.
+    """
+    jour = _dates_decision([as_of])[0]
+    lam = _plafond(lam, "lam")
+    if base != "equal":
+        raise ValueError("La base sectorielle disponible est 'equal'.")
+    plafond = None if max_sector_weight is None else _plafond(max_sector_weight, "max_sector_weight")
+    table = pd.Series(me.SECTOR_ETFS, name="etf_ticker").rename_axis("sector").reset_index()
+    table["weight_base"] = 1 / len(table)
+    table, warnings = attach_sector_tilts(table, jour, macro_series=macro_series, macro_mode=macro_mode)
+    poids, alertes = _ajuster_poids_macro(table["weight_base"], table["sector_tilt"], lam)
+    warnings.extend(alertes)
+    minimum = 1 / len(table)
+    if plafond is not None:
+        if plafond < minimum:
+            warnings.append(f"Plafond sectoriel relâché de {plafond:.2%} à {minimum:.2%}.")
+            plafond = minimum
+        if poids.max() > plafond + TOLERANCE:
+            poids, _, plafond, alertes = apply_weight_caps(poids, table["sector"], 1.0, plafond)
+            warnings.extend(alertes)
+            warnings.append("Le plafond sectoriel a modifié les poids macro.")
+    resultat = table.assign(date=jour, tilt=table["sector_tilt"], weight_macro=poids)[COLONNES_ALLOCATION_SECTORIELLE]
+    resultat.attrs.update(warnings=warnings, max_sector_weight=plafond)
+    return resultat
+
+
+def build_sector_allocation_history(
+    dates: Iterable[str | date],
+    lam: float = 0.5,
+    base: str = "equal",
+    max_sector_weight: float | None = None,
+    macro_series: pd.DataFrame | None = None,
+    macro_mode: str = "live",
+) -> pd.DataFrame:
+    """Renvoie les poids des ETF par date, avec une seule collecte macro."""
+    dates = _dates_decision(dates)
+    if not dates:
+        return pd.DataFrame(columns=COLONNES_ALLOCATION_SECTORIELLE)
+    serie, alertes = _series_macro_historique(macro_series, macro_mode)
+    tables = [
+        build_sector_allocation(jour, lam=lam, base=base, max_sector_weight=max_sector_weight,
+                                macro_series=serie, macro_mode=macro_mode)
+        for jour in dates
+    ]
+    resultat = pd.concat(tables, ignore_index=True)
+    resultat.attrs["warnings_by_date"] = {
+        jour: alertes + table.attrs["warnings"] for jour, table in zip(dates, tables)
+    }
+    resultat.attrs["max_sector_weight"] = tables[0].attrs["max_sector_weight"]
+    resultat.attrs.pop("warnings", None)
+    return resultat
