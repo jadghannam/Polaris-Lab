@@ -360,6 +360,22 @@ def render_portfolio_page(factor_table: pd.DataFrame | None, convention: str) ->
         with onglet:
             try:
                 afficher(*arguments)
+                if titre_onglet == "Portefeuilles":
+                    # Prolongement du tableau de composition du membre 3 :
+                    # un backtest de la même stratégie, aux mêmes paramètres.
+                    st.divider()
+                    from .m4_page import page_backtesting
+                    page_backtesting({
+                        "n": n,
+                        "lam": lam,
+                        "macro_active": bool(actif),
+                        "sectors": tuple(secteurs),
+                        "countries": tuple(pays),
+                        "max_stock_weight": titre,
+                        "max_sector_weight": secteur,
+                        "convention": convention,
+                        "macro_mode": mode,
+                    })
             except Exception:
                 LOGGER.exception("Affichage de l’onglet %s", titre_onglet)
                 st.error(f"L’onglet « {titre_onglet} » est indisponible pour ces données.")

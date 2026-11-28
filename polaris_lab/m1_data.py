@@ -348,24 +348,117 @@ def get_fundamentals(tickers: list[str], rafraichir: bool = False,
 # ---------------------------------------------------------------- cours ------
 def get_prices(tickers: list[str], debut: str = "2021-01-01",
                rafraichir: bool = False) -> pd.DataFrame:
-    """Clotures quotidiennes non ajustees, en devise (et unite) de cotation.
+    """Clôtures non ajustées : reprise de collecte par lots, sans cache vide.
 
-    Non ajustees parce qu'elles servent a la capitalisation (cours x actions).
-    Une ligne sans cloture est retiree : Yahoo publie parfois en soiree une
-    ligne du jour sans cloture, qu'il ne faut pas prendre pour un cours.
+    Une erreur Yahoo sur un lot ne détruit jamais les prix déjà récupérés.
+    Les tickers sans cours valides restent à collecter lors du prochain essai.
     """
-    chemin = _cache("cours.pkl")
-    if not rafraichir and _frais(chemin, TTL_COURS):
-        c = pd.read_pickle(chemin)
-        if set(tickers) <= set(c.columns):
-            return c[tickers]
+    import os
     import yfinance as yf
-    data = yf.download(sorted(set(tickers)), start=debut, auto_adjust=False,
-                       progress=False, threads=True, group_by="column")
-    c = data["Close"] if isinstance(data.columns, pd.MultiIndex) else data[["Close"]]
-    c.index = pd.to_datetime(c.index).tz_localize(None)
-    c.to_pickle(chemin)
-    return c.reindex(columns=tickers)
+
+    demandes = list(dict.fromkeys(t for t in tickers if isinstance(t, str) and t))
+    chemin = _cache("cours.pkl")
+    cours = pd.DataFrame()
+    if chemin.exists():
+        try:
+            ancien = pd.read_pickle(chemin)
+            if isinstance(ancien, pd.DataFrame):
+                cours = ancien.copy()
+                cours.index = pd.DatetimeIndex(pd.to_datetime(cours.index)).tz_localize(None)
+                cours = cours.sort_index()
+                cours = cours.loc[~cours.index.duplicated(keep="last")]
+                cours = cours.apply(pd.to_numeric, errors="coerce")
+                cours = cours.where(cours > 0)
+                cours = cours.dropna(axis=1, how="all")
+        except (EOFError, OSError, ValueError, ImportError, AttributeError) as exc:
+            print(f"[Polaris] Cache des cours illisible : {exc}. Nouveau téléchargement.")
+
+    # Sur une demande normale, un cours valide de moins de 12 h suffit.
+    if not rafraichir and _frais(chemin, TTL_COURS) and all(
+        t in cours and cours[t].notna().any() for t in demandes
+    ):
+        return cours.reindex(columns=demandes)
+
+    # Réutiliser les colonnes déjà présentes plutôt que de recharger 600 titres.
+    # Un rafraîchissement explicite permet de retenter les titres manquants,
+    # et actualise les cours si le cache est devenu ancien.
+    if not rafraichir and _frais(chemin, TTL_COURS):
+        manquants = [t for t in demandes if t not in cours or not cours[t].notna().any()]
+    else:
+        manquants = demandes
+
+    def sauvegarder():
+        if cours.empty or not cours.notna().any().any():
+            return
+        temporaire = chemin.with_name(chemin.name + ".tmp")
+        try:
+            cours.to_pickle(temporaire)
+            os.replace(temporaire, chemin)
+        finally:
+            if temporaire.exists():
+                temporaire.unlink()
+
+    echecs_consecutifs = 0
+    taille_lot = 25
+    for i in range(0, len(manquants), taille_lot):
+        lot = manquants[i:i + taille_lot]
+        try:
+            brut = yf.download(
+                lot, start=debut, auto_adjust=False, progress=False,
+                threads=False, group_by="column", timeout=20,
+            )
+            if brut is None or brut.empty or "Close" not in brut:
+                raise ValueError("aucune clôture renvoyée")
+            fermeture = brut["Close"]
+            if isinstance(fermeture, pd.Series):
+                fermeture = fermeture.to_frame(name=lot[0])
+            elif not isinstance(fermeture, pd.DataFrame):
+                raise ValueError("format de clôtures inattendu")
+            if len(lot) == 1 and len(fermeture.columns) == 1:
+                fermeture.columns = lot
+            fermeture.index = pd.DatetimeIndex(pd.to_datetime(fermeture.index)).tz_localize(None)
+            fermeture = fermeture.apply(pd.to_numeric, errors="coerce")
+            fermeture = fermeture.where(fermeture > 0)
+            fermeture = fermeture.dropna(axis=1, how="all")
+            succes = [t for t in lot if t in fermeture.columns]
+            if not succes:
+                raise ValueError("aucun des titres du lot n'a de cours valide")
+            cours = cours.reindex(cours.index.union(fermeture.index))
+            for ticker in succes:
+                # Met à jour seulement les valeurs réellement reçues.
+                nouveau = fermeture[ticker].dropna()
+                cours.loc[nouveau.index, ticker] = nouveau.to_numpy()
+            cours = cours.sort_index()
+            sauvegarder()  # checkpoint après chaque lot : reprise possible
+            echecs_consecutifs = 0
+            if len(succes) < len(lot):
+                print(f"[Polaris] {len(succes)}/{len(lot)} cours valides dans le lot {i // taille_lot + 1}.")
+        except (Exception, KeyboardInterrupt) as exc:
+            if isinstance(exc, KeyboardInterrupt):
+                sauvegarder()
+                raise
+            echecs_consecutifs += 1
+            print(f"[Polaris] Lot de cours non récupéré ({len(lot)} titres) : {exc}")
+            if echecs_consecutifs >= 2:
+                print("[Polaris] Collecte interrompue après deux lots en échec. Cours déjà reçus conservés.")
+                break
+        if i + taille_lot < len(manquants):
+            time.sleep(2)  # ralentir la sollicitation de Yahoo
+
+    n_valides = sum(t in cours and cours[t].notna().any() for t in demandes)
+    if demandes and n_valides == 0:
+        raise RuntimeError(
+            "Yahoo n'a fourni aucun cours exploitable. Les données partielles "
+            "ne seront pas enregistrées comme une collecte réussie. "
+            "Erreurs 401/429 possibles : ne pas relancer en boucle."
+        )
+    if demandes and n_valides < len(demandes) * 0.8:
+        raise RuntimeError(
+            f"Cours incomplets : {n_valides}/{len(demandes)} titres disponibles. "
+            "Les lots déjà reçus sont sauvegardés, mais la table GARP "
+            "n'est pas fiable tant que Yahoo bloque les requêtes."
+        )
+    return cours.reindex(columns=demandes)
 
 
 def get_fx(devises: set[str], debut: str = "2021-01-01") -> pd.DataFrame:
