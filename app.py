@@ -24,6 +24,9 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from polaris_lab import m1_data, m1_garp
+from polaris_module2.macro.macro_dashboard import render_macro_dashboard
+from polaris_lab.m3_page import render_portfolio_page
+from polaris_lab import m3_portfolio
 
 st.set_page_config(page_title="Polaris Lab", page_icon="✦", layout="wide")
 
@@ -279,17 +282,35 @@ def a_integrer(titre: str, membre: str, contrat: list[str]):
     return page
 
 
+
+# -------------------- Raccordement de la page du membre 3 --------------------
+@st.cache_data(ttl=6 * 3600, show_spinner="Calcul de la table GARP…")
+def _m3_table_facteurs(convention: str, jeton: int):
+    """Comme m3_app.py, évite les colonnes de prix Yahoo dupliquées."""
+    univers = m1_data.get_universe()
+    if univers.empty:
+        return None
+    if univers["ticker"].dropna().is_unique:
+        return m1_garp.get_factor_table(convention=convention, rafraichir=jeton > 0)
+    sources = m3_portfolio._charger_sources_facteurs(univers)
+    return m1_garp.calculer_facteurs(
+        univers, *sources, pd.Timestamp.today().normalize(), convention=convention
+    )
+
+
+def page_portfolio_integree():
+    convention = barre_laterale()
+    try:
+        table = _m3_table_facteurs(convention, st.session_state.get("jeton", 0))
+    except Exception as exc:
+        st.error("Impossible de charger les données GARP pour le Portfolio Builder.")
+        st.caption(str(exc))
+        return
+    render_portfolio_page(table, convention)
+
 pages = [
     st.Page(page_screener, title="Stock Screener", icon="🔎", default=True),
     st.Page(page_company, title="Company Analysis", icon="🏢"),
-    st.Page(a_integrer("Macro Dashboard", "membre 2",
-                       ["get_macro_series(start, end)", "compute_sector_scores(as_of)",
-                        "get_macro_explanations()"]), title="Macro Dashboard", icon="🌍"),
-    st.Page(a_integrer("Portfolio & Risk", "membre 3",
-                       ["build_portfolio(date, filters, N, lambda)", "compute_exposures(weights)",
-                        "compute_risk(weights, prices)"]), title="Portfolio & Risk", icon="⚖️"),
-    st.Page(a_integrer("Backtesting", "membre 4",
-                       ["run_backtest(strategy, start, end)", "performance_metrics(returns)",
-                        "get_backtest_assumptions()"]), title="Backtesting", icon="📈"),
-]
+    st.Page(render_macro_dashboard, title="Macro Dashboard", icon="🌍"),
+    st.Page(page_portfolio_integree, title="Portfolio & Risk", icon="⚖️"),]
 st.navigation(pages).run()
