@@ -17,7 +17,13 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
-from macro import macro_engine as me
+# Deux points d'entree : l'application commune (streamlit run app.py, depuis la
+# racine) et le lanceur autonome du module (streamlit run macro_app.py, depuis
+# polaris_module2/). Le chemin du paquet differe entre les deux.
+try:
+    from polaris_module2.macro import macro_engine as me
+except ModuleNotFoundError:
+    from macro import macro_engine as me
 
 SIGNAL_COLORS = {"growth": "#2a6fdb", "inflation": "#e8833a", "rates": "#7b4fd1", "slope": "#2bab78"}
 POS, NEG = "#2bab78", "#d64545"

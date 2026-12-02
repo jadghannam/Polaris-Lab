@@ -11,9 +11,10 @@ dependent pas de Streamlit ; ce fichier ne fait qu'afficher.
 
   1. Stock Screener         membre 1   polaris_lab/m1_garp.py, m1_data.py
   2. Company Analysis       membre 1
-  3. Macro Dashboard        membre 2   (a integrer)
-  4. Portfolio & Risk       membre 3   (a integrer)
-  5. Backtesting            membre 4   (a integrer)
+  3. Macro Dashboard        membre 2   polaris_module2/macro/
+  4. Portfolio & Risk       membre 3   polaris_lab/m3_portfolio.py, m3_page.py
+  5. Backtesting            membre 4   m4_backtest.py, polaris_lab/m4_page.py
+                                       (affiche en bas de Portfolio & Risk)
 """
 
 from __future__ import annotations

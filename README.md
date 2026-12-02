@@ -19,24 +19,48 @@ lancement (3 à 5 minutes pour les 600 titres), puis gardé dans `.cache/`
 Le bouton « Rafraîchir les données » de la barre latérale force une nouvelle
 collecte.
 
-Tests (sans réseau) :
+Tests (sans réseau, 111 tests) :
 
 ```bash
-python -m pytest -q
+python -m pytest -q tests polaris_module2/tests
 ```
+
+Les scripts `test_backtest_3ans.py` et `test_macro_live.py`, à la racine,
+interrogent les sources en direct : ce sont des contrôles manuels, pas des tests
+automatiques.
 
 ## Pages et responsables
 
-| Page | Responsable | Code |
-|---|---|---|
-| Stock Screener | Membre 1 | `polaris_lab/m1_data.py`, `polaris_lab/m1_garp.py` |
-| Company Analysis | Membre 1 | idem |
-| Macro Dashboard | Membre 2 | à intégrer |
-| Portfolio & Risk | Membre 3 | à intégrer |
-| Backtesting | Membre 4 | à intégrer |
+| Page | Responsable | Code | Documentation |
+|---|---|---|---|
+| Stock Screener | Membre 1 | `polaris_lab/m1_data.py`, `polaris_lab/m1_garp.py` | ci-dessous |
+| Company Analysis | Membre 1 | idem | ci-dessous |
+| Macro Dashboard | Membre 2 | `polaris_module2/macro/macro_engine.py`, `macro_dashboard.py` | [`polaris_module2/docs/module2_macro.md`](polaris_module2/docs/module2_macro.md) |
+| Portfolio & Risk | Membre 3 | `polaris_lab/m3_portfolio.py`, `polaris_lab/m3_page.py` | [`docs/membre3_guide_backtest.md`](docs/membre3_guide_backtest.md) |
+| Backtesting | Membre 4 | `m4_backtest.py`, `polaris_lab/m4_page.py` | voir la page |
+
+Le backtest s'affiche en bas de la page **Portfolio & Risk** : il simule la
+stratégie avec les paramètres qui viennent d'y être choisis (nombre de titres,
+intensité macro, filtres, plafonds), sans les ressaisir.
 
 Règle commune : les calculs ne dépendent pas de Streamlit. `app.py` affiche des
 objets produits par les fonctions des modules.
+
+### Sources macro (membre 2), à savoir
+
+Depuis janvier 2026, deux séries ont changé de code chez Eurostat : l'IPCH est
+publié en classification ECOICOP version 2 (jeu `prc_hicp_minr`), et la zone
+euro à 21 pays (entrée de la Bulgarie) remplace EA20 pour la confiance
+industrielle (`ei_bssi_m_r2`, indicateur `BS-ICI-BAL`, zone `EA21`). Les
+anciennes séries s'arrêtent en décembre 2025 et restent en repli pour
+l'historique.
+
+### Fichier de données versionné
+
+`stoxx600_xtrackers_holdings_2023-06-30.csv` est la composition de l'indice au
+30/06/2023. Il ne sert pas à l'application : il alimente l'audit du biais du
+survivant (`comparer_univers_stoxx.py`). Une composition passée ne peut plus être
+téléchargée, d'où l'exception à la règle « aucune donnée versionnée ».
 
 ## Membre 1 — Data, GARP & Company Analysis
 

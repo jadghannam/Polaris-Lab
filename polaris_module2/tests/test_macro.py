@@ -64,7 +64,8 @@ def _fake_fetcher(fail_providers=(), fail_keys=()):
 
 
 def test_fallback_source_used_when_primary_fails():
-    df, rep = me.fetch_macro_data(fetcher=_fake_fetcher(fail_providers=("ECB",)))
+    # Inflation : Eurostat (ECOICOP 2) puis BCE puis FRED depuis janvier 2026.
+    df, rep = me.fetch_macro_data(fetcher=_fake_fetcher(fail_providers=("EUROSTAT", "ECB")))
     r = {x.indicator: x for x in rep}
     assert r["inflation"].source_used == "FRED" and r["inflation"].is_fallback
     assert r["inflation"].errors  # la panne est documentée
@@ -72,7 +73,7 @@ def test_fallback_source_used_when_primary_fails():
 
 
 def test_indicator_excluded_when_all_sources_fail():
-    df, rep = me.fetch_macro_data(fetcher=_fake_fetcher(fail_keys=("ICP", "CP0000")))
+    df, rep = me.fetch_macro_data(fetcher=_fake_fetcher(fail_keys=("prc_hicp", "ICP", "CP0000")))
     r = {x.indicator: x for x in rep}
     assert not r["inflation"].available
     assert "inflation" not in set(df.indicator)

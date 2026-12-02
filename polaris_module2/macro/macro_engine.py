@@ -160,11 +160,20 @@ INDICATORS: dict[str, IndicatorSpec] = {
             "au PMI. Substitut : indicateur de confiance manufacturière OCDE (FRED)."
         ),
         sources=(
+            # Depuis l'entree de la Bulgarie (01/01/2026), la zone euro publiee
+            # est EA21 (historique recalcule depuis 1980) ; EA20 s'arrete en
+            # decembre 2025. Le code de l'indicateur est BS-ICI-BAL (solde).
             SourceSpec(
-                "EUROSTAT", "ei_bssi_m_r2 / BS-ICI / EA20 / SA",
-                f"{EUROSTAT_BASE}/ei_bssi_m_r2?format=JSON&lang=EN&geo=EA20&indic=BS-ICI&s_adj=SA",
+                "EUROSTAT", "ei_bssi_m_r2 / BS-ICI-BAL / EA21 / SA",
+                f"{EUROSTAT_BASE}/ei_bssi_m_r2?format=JSON&lang=EN&geo=EA21&indic=BS-ICI-BAL&s_adj=SA",
                 release_lag_days=0,
                 note="Publié vers l'avant-dernier jour ouvré du mois de référence.",
+            ),
+            SourceSpec(
+                "EUROSTAT", "ei_bssi_m_r2 / BS-ICI-BAL / EA20 / SA",
+                f"{EUROSTAT_BASE}/ei_bssi_m_r2?format=JSON&lang=EN&geo=EA20&indic=BS-ICI-BAL&s_adj=SA",
+                release_lag_days=0,
+                note="Zone euro à 20, arrêtée en décembre 2025 : historique seulement.",
             ),
             SourceSpec(
                 "FRED", "BSCICP03EZM665S",
@@ -185,6 +194,16 @@ INDICATORS: dict[str, IndicatorSpec] = {
             "chiffre définitif vers le 17 : on retient conservativement M+18 jours."
         ),
         sources=(
+            # Depuis janvier 2026, l'IPCH est publie en classification ECOICOP
+            # version 2 (jeu prc_hicp_minr, 1996 a aujourd'hui). Les anciennes
+            # series (BCE ICP.M.U2..., Eurostat prc_hicp_manr) s'arretent en
+            # decembre 2025 : gardees en repli pour l'historique seulement.
+            SourceSpec(
+                "EUROSTAT", "prc_hicp_minr / TOTAL / EA / RCH_A",
+                f"{EUROSTAT_BASE}/prc_hicp_minr?format=JSON&lang=EN&geo=EA&coicop18=TOTAL&unit=RCH_A",
+                release_lag_days=18,
+                note="ECOICOP ver. 2, zone euro à composition évolutive, glissement annuel.",
+            ),
             SourceSpec(
                 "ECB", "ICP.M.U2.N.000000.4.ANR",
                 f"{ECB_BASE}/ICP/M.U2.N.000000.4.ANR?format=csvdata",
@@ -432,6 +451,9 @@ def parse_eurostat_json(payload: dict) -> pd.Series:
     # Le JSON-stat aplatit les dimensions ; après filtrage toutes les autres ont une taille 1,
     # donc la position = index temporel.
     sizes = payload.get("size", [])
+    if sizes and int(np.prod(sizes)) == 0:
+        raise ValueError("Requête Eurostat sans résultat : code de série ou zone inconnu "
+                         "(nomenclature changée ?)")
     if sizes and int(np.prod(sizes)) != len(time_index):
         raise ValueError("Requête Eurostat ambiguë : plusieurs séries renvoyées")
     data = {}

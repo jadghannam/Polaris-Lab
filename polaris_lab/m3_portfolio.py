@@ -470,7 +470,9 @@ def build_garp_portfolio(
     ajustes, plafond_titre, plafond_secteur, alertes_poids = apply_weight_caps(
         equipondere, secteurs_selection, max_stock_weight, plafond_secteur,
     )
-    table = selection.assign(weight_garp=selection["id"].map(ajustes)).rename(columns={
+    # astype(float) : sur une selection vide, map() rend une colonne texte sous
+    # pandas 3, et la difference des poids GARP+Macro plantait ensuite.
+    table = selection.assign(weight_garp=selection["id"].map(ajustes).astype(float)).rename(columns={
         "nom": "name", "pays": "country", "secteur": "sector", "score": "garp_score", "rang": "rank",
     })
     params = {
@@ -580,7 +582,8 @@ def build_portfolio(
         if not np.allclose(ajustes, normalises, rtol=0, atol=TOLERANCE):
             warnings.append("Les plafonds ont modifié les poids normalisés et atténué certains tilts macro.")
 
-    table["weight_garp_macro"] = table["id"].map(ajustes)
+    table["weight_garp"] = table["weight_garp"].astype(float)
+    table["weight_garp_macro"] = table["id"].map(ajustes).astype(float)
     table["weight_diff"] = table["weight_garp_macro"] - table["weight_garp"]
     portfolio = GarpPortfolio(table[COLONNES_POIDS_MACRO], params, warnings, garp.excluded, garp.benchmark_source)
     validate_weights(portfolio, garp.params, weight_column="weight_garp_macro")

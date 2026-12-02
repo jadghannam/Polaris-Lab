@@ -301,7 +301,12 @@ def comparer_conventions(table_brute: pd.DataFrame, n: int = 30) -> pd.DataFrame
     lignes = []
     for c in CONVENTIONS:
         t = classer(table_brute, c)
-        s = ref.set_index("ticker")["score"].corr(t.set_index("ticker")["score"], method="spearman")
+        # Spearman = correlation de Pearson des rangs. Calculee ainsi pour ne
+        # pas dependre de scipy, que pandas exige pour method="spearman".
+        a = ref.set_index("ticker")["score"]
+        b = t.set_index("ticker")["score"].reindex(a.index)
+        ok = a.notna() & b.notna()
+        s = a[ok].rank().corr(b[ok].rank())
         top = set(t.nsmallest(n, "rang")["ticker"])
         lignes.append({"convention": c, "spearman_vs_retenue": s,
                        f"top{n}_communs": len(top & top_ref)})
