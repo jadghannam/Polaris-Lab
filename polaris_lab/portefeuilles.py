@@ -26,10 +26,16 @@ CLES = ("secteurs", "pays", "n", "macro", "lam", "plafond_titre", "plafond_secte
 COLONNES = ["id", "ticker", "name", "sector", "country", "weight_garp", "weight_garp_macro"]
 
 
-def _fichier(nom: str, dossier: Path) -> Path:
+def _dossier(dossier: Path | None) -> Path:
+    # Resolu a chaque appel (et non fige en valeur par defaut) : DOSSIER peut
+    # etre redirige, par exemple vers un dossier temporaire dans les tests.
+    return Path(dossier) if dossier is not None else DOSSIER
+
+
+def _fichier(nom: str, dossier: Path | None = None) -> Path:
     base = unicodedata.normalize("NFKD", nom).encode("ascii", "ignore").decode()
     base = re.sub(r"[^A-Za-z0-9]+", "_", base).strip("_").lower() or "portefeuille"
-    return dossier / f"{base}.json"
+    return _dossier(dossier) / f"{base}.json"
 
 
 def parametres(p: dict) -> dict:
@@ -40,8 +46,9 @@ def parametres(p: dict) -> dict:
     return sortie
 
 
-def lister(dossier: Path = DOSSIER) -> list[dict]:
+def lister(dossier: Path | None = None) -> list[dict]:
     """Portefeuilles enregistres, le plus recemment modifie d'abord."""
+    dossier = _dossier(dossier)
     if not dossier.exists():
         return []
     sortie = []
@@ -53,19 +60,19 @@ def lister(dossier: Path = DOSSIER) -> list[dict]:
     return sorted(sortie, key=lambda x: x.get("modifie_le", ""), reverse=True)
 
 
-def charger(nom: str, dossier: Path = DOSSIER) -> dict | None:
+def charger(nom: str, dossier: Path | None = None) -> dict | None:
     f = _fichier(nom, dossier)
     if not f.exists():
         return None
     return json.loads(f.read_text(encoding="utf-8"))
 
 
-def existe(nom: str, dossier: Path = DOSSIER) -> bool:
+def existe(nom: str, dossier: Path | None = None) -> bool:
     return _fichier(nom, dossier).exists()
 
 
 def enregistrer(nom: str, p: dict, composition: pd.DataFrame, date_donnees: str,
-                indicateurs: dict | None = None, dossier: Path = DOSSIER) -> dict:
+                indicateurs: dict | None = None, dossier: Path | None = None) -> dict:
     """Cree ou remplace le portefeuille `nom` ; renvoie l'enregistrement."""
     nom = nom.strip()
     if not nom:
@@ -82,18 +89,45 @@ def enregistrer(nom: str, p: dict, composition: pd.DataFrame, date_donnees: str,
         "indicateurs": indicateurs or {},
         "composition": json.loads(compo.to_json(orient="records")),
     }
-    dossier.mkdir(parents=True, exist_ok=True)
+    _dossier(dossier).mkdir(parents=True, exist_ok=True)
     _fichier(nom, dossier).write_text(json.dumps(enregistrement, ensure_ascii=False, indent=2),
                                       encoding="utf-8")
     return enregistrement
 
 
-def supprimer(nom: str, dossier: Path = DOSSIER) -> bool:
+def supprimer(nom: str, dossier: Path | None = None) -> bool:
     f = _fichier(nom, dossier)
     if f.exists():
         f.unlink()
         return True
     return False
+
+
+def renommer(ancien: str, nouveau: str, dossier: Path | None = None) -> dict:
+    """Change le nom d'un portefeuille ; refuse d'ecraser un autre portefeuille."""
+    nouveau = nouveau.strip()
+    enr = charger(ancien, dossier)
+    if enr is None:
+        raise ValueError(f"Portefeuille introuvable : {ancien}")
+    if not nouveau:
+        raise ValueError("Le portefeuille doit avoir un nom.")
+    meme_fichier = _fichier(nouveau, dossier) == _fichier(ancien, dossier)
+    if existe(nouveau, dossier) and not meme_fichier:
+        raise ValueError(f"Un portefeuille s'appelle déjà « {nouveau} ».")
+    enr["nom"] = nouveau
+    if not meme_fichier:
+        _fichier(ancien, dossier).unlink()
+    _fichier(nouveau, dossier).write_text(json.dumps(enr, ensure_ascii=False, indent=2), encoding="utf-8")
+    return enr
+
+
+def repartition_sectorielle(enregistrement: dict) -> pd.Series:
+    """Poids par secteur (allocation GARP + Macro si le filtre macro est actif)."""
+    compo = composition(enregistrement)
+    colonne = "weight_garp_macro" if enregistrement["parametres"].get("macro") else "weight_garp"
+    if compo.empty or compo[colonne].isna().all():
+        colonne = "weight_garp"
+    return compo.groupby("sector")[colonne].sum().sort_values(ascending=False)
 
 
 def composition(enregistrement: dict) -> pd.DataFrame:

@@ -19,7 +19,7 @@ lancement (3 à 5 minutes pour les 600 titres), puis gardé dans `.cache/`
 Le bouton « Rafraîchir les données » de la barre latérale force une nouvelle
 collecte.
 
-Tests (sans réseau, 117 tests) :
+Tests (sans réseau, 121 tests) :
 
 ```bash
 python -m pytest -q tests polaris_module2/tests
@@ -32,7 +32,7 @@ automatiques.
 ## Pages et responsables
 
 L'application s'ouvre sur un **Accueil** (chiffres clés et accès direct à
-chaque fonction), puis quatre sections. Chaque fonction est une page qui tient
+chaque fonction), puis les sections ci-dessous. Chaque fonction est une page qui tient
 sur un écran ; la barre latérale vert foncé les liste toutes et se replie avec
 la flèche en haut.
 
@@ -41,9 +41,9 @@ la flèche en haut.
 | Sélection | Classement GARP, Carte qualité / valorisation, Qualité des données, Méthode de classement | Membre 1 | `polaris_lab/m1_data.py`, `m1_garp.py`, `pages_m1.py` | ci-dessous |
 | Analyse société | Fiche société, Comparaison aux pairs, Cours contre l'indice | Membre 1 | idem | ci-dessous |
 | Macro | Diagnostic, Indicateurs, Scores sectoriels, Historique des scores, Robustesse, Méthodologie | Membre 2 | `polaris_module2/macro/macro_engine.py`, `macro_dashboard.py` | [`polaris_module2/docs/module2_macro.md`](polaris_module2/docs/module2_macro.md) |
-| Portefeuille | Mes portefeuilles | commun | `polaris_lab/portefeuilles.py`, `pages_portefeuilles.py` | ci-dessous |
-| Portefeuille | Construction, Expositions, Tilts macro, Risque, Méthodologie | Membre 3 | `polaris_lab/m3_portfolio.py`, `polaris_lab/m3_page.py` | [`docs/membre3_guide_backtest.md`](docs/membre3_guide_backtest.md) |
-| Portefeuille | Backtest | Membre 4 | `m4_backtest.py`, `polaris_lab/m4_page.py` | voir la page |
+| Portefeuilles | Mes portefeuilles | commun | `polaris_lab/portefeuilles.py`, `pages_portefeuilles.py` | ci-dessous |
+| Portefeuille · *nom* | Vue d'ensemble, Expositions, Tilts macro, Risque, Méthodologie | Membre 3 | `polaris_lab/m3_portfolio.py`, `polaris_lab/m3_page.py` | [`docs/membre3_guide_backtest.md`](docs/membre3_guide_backtest.md) |
+| Portefeuille · *nom* | Backtest | Membre 4 | `m4_backtest.py`, `polaris_lab/m4_page.py` | voir la page |
 
 **Paramètres communs** : le bouton « Paramètres » en haut de chaque page ouvre
 un seul panneau (secteurs, pays, nombre de titres, filtre et intensité macro,
@@ -51,19 +51,25 @@ plafonds, horizon de risque). Les réglages valent pour toutes les pages et sont
 rappelés sous le titre ; le portefeuille et le backtest utilisent donc les
 mêmes paramètres sans ressaisie (`polaris_lab/ui_commun.py`). Des raccourcis
 relient les sections : une ligne du classement ouvre la fiche de la société,
-« Construire le portefeuille avec ces filtres », « Tester cette stratégie sur le
+« Créer un portefeuille avec ces filtres », « Tester cette stratégie sur le
 passé ».
 
-**Portefeuilles enregistrés** : sur la page Construction, « Enregistrer » garde
-le portefeuille sous un nom (paramètres et composition du jour) dans le dossier
-`portefeuilles/`, un fichier JSON par portefeuille, non versionné : chacun garde
-les siens. La page **Mes portefeuilles** les liste ; « Ouvrir » applique leurs
-paramètres à toute la section Portefeuille (Construction, Expositions, Tilts
-macro, Risque, Backtest), recalculée avec les données du jour. Le nom du
-portefeuille ouvert apparaît en tête de ces pages, suivi de « modifié » si un
-paramètre a changé depuis l'enregistrement ; la page Construction indique
-aussi les titres entrés et sortis depuis. On peut télécharger la composition
-enregistrée ou supprimer le portefeuille (avec confirmation).
+**Portefeuilles enregistrés** (`polaris_lab/pages_portefeuilles.py`) :
+
+- **Mes portefeuilles** est le point d'entrée : une carte par portefeuille
+  (paramètres, date, répartition sectorielle), « Ouvrir », et un menu « ⋯ »
+  pour télécharger la composition, renommer ou supprimer (avec confirmation).
+  Sans portefeuille, un guide en trois étapes propose d'en créer un.
+- **Nouveau portefeuille** ouvre une fenêtre (nom, nombre de titres, macro,
+  secteurs, pays) ; le portefeuille est construit puis enregistré aussitôt.
+- La section suivante de la barre latérale porte le nom du portefeuille ouvert
+  (« Portefeuille · *nom* ») : ses pages le recalculent avec les données du
+  jour. Une liste en haut de chacune permet d'en changer sans quitter la page.
+- La **Vue d'ensemble** signale un portefeuille non enregistré, des
+  modifications non enregistrées (Enregistrer, Enregistrer sous, Annuler), ou
+  les titres entrés et sortis depuis l'enregistrement (Mettre à jour).
+- Stockage : dossier `portefeuilles/`, un fichier JSON par portefeuille
+  (paramètres et composition du jour), non versionné : chacun garde les siens.
 
 Les réglages survivent à la navigation : Streamlit réinitialise un widget de
 même clé quand on change de page, donc les valeurs sont gardées hors des clés

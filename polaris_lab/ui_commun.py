@@ -144,18 +144,24 @@ def ouvrir_portefeuille(nom: str) -> None:
         st.session_state["portefeuille_actif"] = nom
 
 
-def nouveau_portefeuille() -> None:
+def nouveau_portefeuille(**valeurs) -> None:
+    """Repart des parametres par defaut (completes par `valeurs`), sans
+    portefeuille ouvert."""
     p = params()
     for k in pf.CLES:
         p[k] = list(DEFAUTS[k]) if isinstance(DEFAUTS[k], list) else DEFAUTS[k]
+    p.update(valeurs)
     st.session_state["portefeuille_actif"] = None
 
 
-def etiquette_portefeuille() -> str:
-    enr = portefeuille_actif()
-    if enr is None:
-        return "Portefeuille non enregistré"
-    return f"{enr['nom']} · modifié" if est_modifie(enr) else enr["nom"]
+def notifier(message: str, icone: str = ":material/check_circle:") -> None:
+    """Message affiche au prochain affichage, meme apres un changement de page."""
+    st.session_state.setdefault("notifications", []).append((message, icone))
+
+
+def afficher_notifications() -> None:
+    for message, icone in st.session_state.pop("notifications", []):
+        st.toast(message, icon=icone)
 
 
 def resume_parametres() -> list[str]:
@@ -175,19 +181,26 @@ def bandeau(titre: str, sous_titre: str | None = None, t: pd.DataFrame | None = 
             reglages: bool = True, portefeuille: bool = False) -> None:
     """Titre de page, reglages en cours et acces au panneau de parametres.
 
-    portefeuille=True (pages de la section Portefeuille) : la premiere
-    etiquette nomme le portefeuille enregistre ouvert, ou indique qu'il ne
-    l'est pas."""
-    gauche, droite = st.columns([5, 1], vertical_alignment="bottom")
+    portefeuille=True (pages de la section Portefeuille) : un menu a cote de
+    Parametres nomme le portefeuille ouvert et permet d'en changer."""
+    if portefeuille:
+        gauche, milieu, droite = st.columns([4, 1.5, 1], vertical_alignment="bottom")
+    else:
+        gauche, droite = st.columns([5, 1], vertical_alignment="bottom")
     with gauche:
         st.title(titre)
+    if portefeuille:
+        from . import pages_portefeuilles               # import tardif : evite la boucle
+        with milieu:
+            pages_portefeuilles.selecteur(t)
     if reglages:
         with droite:
             with st.popover("Paramètres", icon=":material/tune:", use_container_width=True):
                 editeur_parametres(t)
         puces = [f'<span>{x}</span>' for x in resume_parametres()]
-        if portefeuille:
-            puces.insert(0, f'<span class="polaris-pf">{etiquette_portefeuille()}</span>')
+        enr = portefeuille_actif() if portefeuille else None
+        if enr is not None and est_modifie(enr):
+            puces.insert(0, '<span class="polaris-mod">Modifications non enregistrées</span>')
         st.html('<div class="polaris-contexte">' + "".join(puces) + "</div>")
     if sous_titre:
         st.caption(sous_titre)

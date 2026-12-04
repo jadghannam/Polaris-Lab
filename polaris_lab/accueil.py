@@ -27,7 +27,7 @@ SECTIONS = [
       ("historique", "Historique des scores"), ("robustesse", "Robustesse"), ("methodo_macro", "Méthodologie")]),
     ("Portefeuille", ":material/donut_small:",
      "Construire les portefeuilles GARP et GARP + Macro, les enregistrer, mesurer leur risque, les tester.",
-     [("mes_portefeuilles", "Mes portefeuilles"), ("construction", "Construction"),
+     [("mes_portefeuilles", "Mes portefeuilles"), ("vue", "Vue d'ensemble"),
       ("expositions", "Expositions"), ("tilts", "Tilts macro"), ("risque", "Risque"),
       ("backtest", "Backtest"), ("methodo_portefeuille", "Méthodologie")]),
 ]

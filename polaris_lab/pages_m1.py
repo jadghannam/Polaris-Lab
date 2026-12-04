@@ -70,9 +70,11 @@ def page_classement():
             ui.aller("fiche")
     else:
         a.caption("Sélectionne une ligne pour ouvrir la fiche de la société.")
-    if b.button("Construire le portefeuille avec ces filtres", icon=":material/donut_small:",
+    if b.button("Créer un portefeuille avec ces filtres", icon=":material/add_circle:",
                 use_container_width=True):
-        ui.aller("construction")
+        from .pages_portefeuilles import fenetre_nouveau
+        p = ui.params()
+        fenetre_nouveau(secteurs=p["secteurs"], pays=p["pays"])
     c2.download_button("CSV", classes.to_csv(index=False).encode("utf-8-sig"), "polaris_garp.csv",
                        "text/csv", icon=":material/download:", use_container_width=True)
 

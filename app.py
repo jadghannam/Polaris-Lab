@@ -48,13 +48,16 @@ def _portefeuille(titre: str, sous_titre: str, afficher):
     return page
 
 
-def page_construction():
+def page_vue_ensemble():
     t = ui.table()
-    ui.bandeau("Construction du portefeuille",
-               "Portefeuille GARP équipondéré, puis ajusté par les préférences sectorielles macro.", t,
-               portefeuille=True)
+    ui.bandeau("Vue d'ensemble",
+               "Composition du portefeuille : sélection GARP équipondérée, puis ajustée par les "
+               "préférences sectorielles macro.", t, portefeuille=True)
+    etat = st.container()          # bandeau d'etat en haut, rempli une fois le portefeuille calcule
     c = m3_page.page_construction(t, ui.options_portefeuille())
-    pages_portefeuilles.barre_enregistrement(c)
+    with etat:
+        pages_portefeuilles.bandeau_etat(c)
+    ui.lien("backtest", "Tester cette stratégie sur le passé", ":material/query_stats:")
 
 
 def page_backtest():
@@ -71,6 +74,11 @@ def page_methodo_portefeuille():
 
 
 # --------------------------------------------------------- navigation --------
+def _section_portefeuille() -> str:
+    enr = ui.portefeuille_actif()
+    return f"Portefeuille · {enr['nom']}" if enr else "Portefeuille · non enregistré"
+
+
 def P(fonction, titre, icone, cle, **kw):
     page = st.Page(fonction, title=titre, icon=icone, **kw)
     ui.PAGES[cle] = page
@@ -98,10 +106,13 @@ pages = {
         P(macro.page_robustesse, "Robustesse", ":material/troubleshoot:", "robustesse"),
         P(macro.page_methodologie, "Méthodologie macro", ":material/menu_book:", "methodo_macro"),
     ],
-    "Portefeuille": [
-        P(pages_portefeuilles.page_mes_portefeuilles, "Mes portefeuilles", ":material/folder_open:",
+    "Portefeuilles": [
+        P(pages_portefeuilles.page_mes_portefeuilles, "Mes portefeuilles", ":material/grid_view:",
           "mes_portefeuilles"),
-        P(page_construction, "Construction", ":material/donut_small:", "construction"),
+    ],
+    # Le titre de la section nomme le portefeuille sur lequel portent ses pages.
+    _section_portefeuille(): [
+        P(page_vue_ensemble, "Vue d'ensemble", ":material/donut_small:", "vue"),
         P(_portefeuille("Expositions", "Poids par secteur et par pays, écarts à l'indice, concentration.",
                         m3_page.page_expositions), "Expositions", ":material/pie_chart:", "expositions"),
         P(_portefeuille("Tilts macro", "Comment les signaux macro déplacent le poids de chaque secteur.",
@@ -114,6 +125,7 @@ pages = {
 }
 
 navigation = st.navigation(pages, position="sidebar", expanded=True)
+ui.afficher_notifications()
 
 with st.sidebar:
     if st.button("Rafraîchir les données", icon=":material/refresh:", use_container_width=True,

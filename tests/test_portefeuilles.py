@@ -58,6 +58,23 @@ def test_supprimer_et_nom_vide(tmp_path):
         pf.enregistrer("   ", PARAMS, compo(["A"]), "2026-12-01", dossier=tmp_path)
 
 
+def test_renommer(tmp_path):
+    pf.enregistrer("Ancien", PARAMS, compo(["A"]), "2026-12-01", dossier=tmp_path)
+    pf.enregistrer("Autre", PARAMS, compo(["B"]), "2026-12-01", dossier=tmp_path)
+    with pytest.raises(ValueError):
+        pf.renommer("Ancien", "autre", tmp_path)          # meme fichier qu'« Autre »
+    pf.renommer("Ancien", "ANCIEN", tmp_path)              # simple changement de casse
+    assert pf.charger("ancien", tmp_path)["nom"] == "ANCIEN"
+    pf.renommer("ANCIEN", "Nouveau nom", tmp_path)
+    assert sorted(x["nom"] for x in pf.lister(tmp_path)) == ["Autre", "Nouveau nom"]
+
+
+def test_repartition_sectorielle(tmp_path):
+    c = compo(["A", "B"]).assign(sector=["Energy", "Utilities"], weight_garp_macro=[0.7, 0.3])
+    enr = pf.enregistrer("P", PARAMS, c, "2026-12-01", dossier=tmp_path)
+    assert pf.repartition_sectorielle(enr).round(2).to_dict() == {"Energy": 0.7, "Utilities": 0.3}
+
+
 def test_fichier_illisible_ignore(tmp_path):
     (tmp_path / "casse.json").write_text("{pas du json", encoding="utf-8")
     pf.enregistrer("P", PARAMS, compo(["A"]), "2026-12-01", dossier=tmp_path)

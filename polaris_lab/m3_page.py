@@ -300,14 +300,14 @@ def _risque(portefeuille, factor_table, horizon, actif):
                                                default="Par secteur", key=f"m3_vue_risque_{allocation}")
                     if vue == "Par titre":
                         _barres(contributions["by_stock"], "ticker", ["weight", "risk_share"],
-                                f"risque_titres_{allocation}", hauteur=300)
+                                f"risque_titres_{allocation}", hauteur=270)
                     else:
                         _barres(contributions["by_sector"], "sector", ["weight", "risk_share"],
-                                f"risque_secteurs_{allocation}", hauteur=300)
+                                f"risque_secteurs_{allocation}", hauteur=270)
                     st.markdown("**Cinq principaux contributeurs**")
                     _table(risque["top_contributors"][allocation],
                            ["ticker", "sector", "weight", "risk_share", "risk_contribution"],
-                           f"top_risque_{allocation}", hauteur=215)
+                           f"top_risque_{allocation}", hauteur=195)
                 else:
                     st.info("Historique commun insuffisant pour afficher les contributions au risque.")
     messages = [msg for msg in risque["warnings"] if msg not in portefeuille.warnings]
