@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
 """
-Identite visuelle commune a toutes les pages (palette de la plateforme de
-suivi Polaris). Les couleurs de base et des graphiques sont dans
-.streamlit/config.toml ; ce module garde les constantes pour les graphiques
-qui fixent leurs couleurs eux-memes, et le style des cartes.
+Identite visuelle commune a toutes les pages : la palette claire de la
+plateforme de suivi Polaris (contenu blanc, cadre vert fonce, accents sauge).
+Les couleurs de base et des graphiques sont dans .streamlit/config.toml ; ce
+module garde les constantes pour les graphiques qui fixent leurs couleurs
+eux-memes, et le style des cartes.
 """
 
 from __future__ import annotations
@@ -12,49 +13,84 @@ from pathlib import Path
 
 import streamlit as st
 
-# Palette
-ANTHRACITE = "#1f201f"
-SURFACE = "#2a2b2a"
-SURFACE_2 = "#333433"
-LIGNE = "#3a3c3a"
-TEXTE = "#f3f5f2"
-TEXTE_2 = "#B1BCAA"       # sauge
-TEXTE_3 = "#8B9387"
-ACCENT = "#B8CCD6"        # bleu-gris
-MENTHE = "#C8E2CF"
-SAUGE = "#B1BCAA"
-VERT = "#5D6E58"
-SABLE = "#D8C393"         # alertes uniquement
-ROSE = "#DBA39C"          # baisses uniquement
+# Palette (identique a Polaris-Suivi)
+FOND = "#f6f7f4"
+SURFACE = "#ffffff"
+SURFACE_2 = "#f1f4ef"
+LIGNE = "#e2e7df"
+TEXTE = "#15201a"
+TEXTE_2 = "#3f4d44"
+TEXTE_3 = "#6b776f"
+ACCENT = "#2f5d45"        # vert
+ACCENT_FOND = "#e4eee3"
+MENTHE = "#5d7f62"
+SAUGE = "#9db59f"
+VERT = "#1f3a2e"          # cadre de navigation
+POSITIF = "#1e7b45"       # hausses uniquement
+NEGATIF = "#b3261e"       # baisses uniquement
+ALERTE = "#9a6400"
 
-SEQUENCE = [ACCENT, MENTHE, SAUGE, VERT, "#8FA7B3", SABLE, ROSE, "#9DB89A", "#7E8C9A", "#E6D9B8"]
-# Echelle divergente : negatif rose, neutre anthracite, positif menthe.
-DIVERGENTE = [[0.0, ROSE], [0.5, LIGNE], [1.0, MENTHE]]
+SEQUENCE = ["#2f5d45", "#9db59f", "#c2a878", "#6b8fa3", "#1f3a2e",
+            "#5d7f62", "#d6c9a5", "#a3b8c8", "#8a7a5c", "#c9d8cb"]
+DIVERGENTE = [[0.0, NEGATIF], [0.5, SURFACE_2], [1.0, POSITIF]]
 
 ASSETS = Path(__file__).resolve().parent / "assets"
 
 _CSS = f"""
 <style>
+/* Pages compactes : tout l'essentiel tient sur un ecran */
+.block-container {{ padding-top: 1.4rem; padding-bottom: .6rem; max-width: 1400px; }}
+/* L'en-tete Streamlit est transparent et laisse passer les clics vers le
+   haut de page (bouton Parametres) ; seuls ses propres boutons restent actifs */
+[data-testid="stHeader"], [data-testid="stHeader"] * {{ background: transparent; pointer-events: none; }}
+[data-testid="stHeader"] button, [data-testid="stHeader"] a {{ pointer-events: auto; }}
+/* Indicateur "Running / Stop" : il chevaucherait le bouton Parametres, et
+   chaque calcul long affiche deja son propre message de chargement */
+[data-testid="stStatusWidget"] {{ display: none; }}
+/* Barre laterale : les 18 fonctions tiennent sans defiler */
+[data-testid="stSidebarNavLink"] {{ padding-top: 0; padding-bottom: 0; min-height: 1.55rem; height: 1.6rem; margin: 0; }}
+[data-testid="stSidebarNavItems"] li {{ margin: 0 !important; }}
+[data-testid="stSidebarNavItems"] {{ padding-bottom: 0; }}
+[data-testid="stSidebarNavLink"] span {{ font-size: .86rem; }}
+[data-testid="stSidebarNav"] [data-testid="stNavSectionHeader"] {{ margin-top: .45rem; margin-bottom: .1rem; }}
+[data-testid="stSidebarUserContent"] {{ padding-top: .4rem; }}
+h1 {{ font-size: 1.7rem !important; letter-spacing: -.01em; padding-bottom: .1rem !important; }}
+h2 {{ font-size: 1.25rem !important; }}
+h3 {{ font-size: 1.05rem !important; }}
 /* Cartes de chiffres cles, comme les tuiles de la plateforme de suivi */
 [data-testid="stMetric"] {{
   background: {SURFACE}; border: 1px solid {LIGNE}; border-radius: 12px;
-  padding: 14px 18px 12px;
+  padding: 12px 16px 10px;
 }}
 [data-testid="stMetricLabel"] p {{
-  text-transform: uppercase; letter-spacing: .08em; font-size: .72rem;
+  text-transform: uppercase; letter-spacing: .08em; font-size: .7rem;
   color: {TEXTE_3}; font-weight: 600;
 }}
-/* Titres de page plus sobres */
-h1 {{ letter-spacing: -.01em; }}
-h2, h3 {{ letter-spacing: -.005em; }}
-/* Onglets : soulignement a la couleur d'accent */
+[data-testid="stMetricValue"] {{ font-size: 1.55rem; }}
+/* Cadres (st.container(border=True)) sur fond blanc */
+[data-testid="stVerticalBlockBorderWrapper"] {{ background: {SURFACE}; }}
+[data-testid="stExpander"] details {{ background: {SURFACE}; }}
+[data-testid="stCaptionContainer"] p {{ color: {TEXTE_3}; }}
+/* Onglets internes : soulignement vert */
 [data-baseweb="tab-list"] {{ gap: .25rem; border-bottom: 1px solid {LIGNE}; }}
-[data-baseweb="tab"] p {{ font-size: .92rem; }}
-/* Boites depliables et graphiques posees sur une surface */
-[data-testid="stExpander"] details {{ background: {SURFACE}; border-color: {LIGNE}; }}
-[data-testid="stPlotlyChart"] {{ border-radius: 12px; }}
-/* Legende sous les titres */
-[data-testid="stCaptionContainer"] p {{ color: {TEXTE_2}; }}
+/* Navigation laterale : titres de section discrets */
+[data-testid="stSidebarNav"] [data-testid="stNavSectionHeader"] {{
+  text-transform: uppercase; letter-spacing: .1em; font-size: .68rem; opacity: .75;
+}}
+/* Bandeau de contexte en haut de chaque page */
+.polaris-contexte {{
+  display: flex; flex-wrap: wrap; gap: 6px; margin: -.2rem 0 .6rem;
+}}
+.polaris-contexte span {{
+  background: {ACCENT_FOND}; color: {ACCENT}; border-radius: 999px;
+  padding: 2px 10px; font-size: .78rem; font-weight: 600;
+}}
+/* Liens vers les pages : retour a la ligne plutot que libelle coupe */
+[data-testid="stPageLink"] a span, [data-testid="stPageLink"] a div,
+[data-testid="stPageLink"] a p {{ white-space: normal; overflow: visible; line-height: 1.25; }}
+/* Cartes de l'accueil */
+.polaris-carte-titre {{ font-weight: 650; font-size: 1.05rem; color: {TEXTE}; }}
+.polaris-carte-texte {{ color: {TEXTE_3}; font-size: .86rem; margin-bottom: .3rem; }}
 </style>
 """
 

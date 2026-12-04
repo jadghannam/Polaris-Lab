@@ -1,62 +1,67 @@
-# Palette Polaris (la meme que la plateforme de suivi du fonds) :
-#   anthracite #1f201f / #2a2b2a, sauge #B1BCAA, menthe #C8E2CF,
-#   vert fonce #5D6E58, bleu-gris #B8CCD6 (accent).
-# Hors palette, un rose et un sable tres adoucis ne servent qu'aux baisses et
-# aux alertes. Les couleurs des graphiques sont definies ici une fois pour
-# toutes les pages.
+# Palette Polaris (la meme que la plateforme de suivi du fonds, 19/11/2026) :
+# contenu blanc, cadre vert fonce, texte quasi noir, accents vert sauge.
+# Le rouge et le vert ne servent qu'aux valeurs positives et negatives.
+# Les couleurs des graphiques sont definies ici une fois pour toutes les pages.
 
 [theme]
-base = "dark"
-primaryColor = "#B8CCD6"
-backgroundColor = "#1f201f"
-secondaryBackgroundColor = "#2a2b2a"
-textColor = "#f3f5f2"
-linkColor = "#B8CCD6"
-borderColor = "#3a3c3a"
-dataframeBorderColor = "#3a3c3a"
-dataframeHeaderBackgroundColor = "#2a2b2a"
-dataframeHeaderTextColor = "#B1BCAA"
+base = "light"
+primaryColor = "#2f5d45"
+backgroundColor = "#f6f7f4"
+secondaryBackgroundColor = "#eef2ec"
+textColor = "#15201a"
+linkColor = "#2f5d45"
+borderColor = "#e2e7df"
+dataframeBorderColor = "#e2e7df"
+dataframeHeaderBackgroundColor = "#f1f4ef"
+dataframeHeaderTextColor = "#3f4d44"
 showWidgetBorder = true
-showSidebarBorder = true
+showSidebarBorder = false
 baseRadius = "10px"
 buttonRadius = "9px"
 headingFontWeights = [650, 600, 600]
 metricValueFontWeight = 600
 
-# Couleurs semantiques (alertes, :red[...] dans le texte, st.success...)
-redColor = "#DBA39C"
-orangeColor = "#D8C393"
-yellowColor = "#D8C393"
-greenColor = "#C8E2CF"
-blueColor = "#B8CCD6"
-violetColor = "#8FA7B3"
-grayColor = "#8B9387"
-# Texte colore (:red[...] etc.) : sans ces lignes, Streamlit eclaircit les
-# couleurs au point de les rendre presque blanches sur fond sombre.
-redTextColor = "#DBA39C"
-orangeTextColor = "#D8C393"
-yellowTextColor = "#D8C393"
-greenTextColor = "#C8E2CF"
-blueTextColor = "#B8CCD6"
-violetTextColor = "#8FA7B3"
-grayTextColor = "#8B9387"
+redColor = "#b3261e"
+orangeColor = "#9a6400"
+yellowColor = "#9a6400"
+greenColor = "#1e7b45"
+blueColor = "#2f5d45"
+violetColor = "#5d7f62"
+grayColor = "#6b776f"
+redTextColor = "#b3261e"
+orangeTextColor = "#9a6400"
+yellowTextColor = "#9a6400"
+greenTextColor = "#1e7b45"
+blueTextColor = "#2f5d45"
+violetTextColor = "#5d7f62"
+grayTextColor = "#6b776f"
+redBackgroundColor = "#fbe9e7"
+orangeBackgroundColor = "#fbf1dc"
+yellowBackgroundColor = "#fbf1dc"
+greenBackgroundColor = "#e6f3ea"
+blueBackgroundColor = "#e4eee3"
+grayBackgroundColor = "#f1f4ef"
 
-chartCategoricalColors = ["#B8CCD6", "#C8E2CF", "#B1BCAA", "#5D6E58", "#8FA7B3",
-                          "#D8C393", "#DBA39C", "#9DB89A", "#7E8C9A", "#E6D9B8"]
-# Du plus faible au plus fort : vert fonce vers menthe.
-chartSequentialColors = ["#2f342e", "#3b4639", "#475844", "#536a4f", "#5D6E58",
-                         "#76896f", "#8fa486", "#a8bd9e", "#b9d2b9", "#C8E2CF"]
-# Negatif rose, neutre anthracite, positif menthe.
-chartDivergingColors = ["#DBA39C", "#c48f89", "#9b726e", "#6b5654", "#3a3c3a",
-                        "#3a3c3a", "#566a5b", "#7f9b85", "#a6c4ad", "#C8E2CF"]
+# Categories (secteurs, strategies) : verts et neutres, jamais rouge.
+chartCategoricalColors = ["#2f5d45", "#9db59f", "#c2a878", "#6b8fa3", "#1f3a2e",
+                          "#5d7f62", "#d6c9a5", "#a3b8c8", "#8a7a5c", "#c9d8cb"]
+# Du plus faible au plus fort : sauge clair vers vert fonce.
+chartSequentialColors = ["#eef3ec", "#d6e3d4", "#bccfbc", "#a1bba4", "#87a78c",
+                         "#6d9374", "#557f5e", "#3f6b4b", "#2f5d45", "#1f3a2e"]
+# Negatif rouge, neutre gris tres clair, positif vert.
+chartDivergingColors = ["#b3261e", "#c85a4f", "#dc8e84", "#ecc1bb", "#f1f4ef",
+                        "#f1f4ef", "#b9dcc4", "#7fbf95", "#45a066", "#1e7b45"]
 
+# Cadre de navigation vert fonce, comme la plateforme de suivi.
 [theme.sidebar]
-backgroundColor = "#242524"
-secondaryBackgroundColor = "#2a2b2a"
-borderColor = "#3a3c3a"
+backgroundColor = "#1f3a2e"
+secondaryBackgroundColor = "#2b4b3c"
+textColor = "#e8f0e9"
+primaryColor = "#9db59f"
+borderColor = "#2b4b3c"
+linkColor = "#e8f0e9"
 
 [client]
-# Pas de bouton "Deploy" ni de menu developpeur pour l'utilisateur final.
 toolbarMode = "viewer"
 
 [server]

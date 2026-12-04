@@ -31,22 +31,30 @@ automatiques.
 
 ## Pages et responsables
 
-| Page | Responsable | Code | Documentation |
-|---|---|---|---|
-| Stock Screener | Membre 1 | `polaris_lab/m1_data.py`, `polaris_lab/m1_garp.py` | ci-dessous |
-| Company Analysis | Membre 1 | idem | ci-dessous |
-| Macro Dashboard | Membre 2 | `polaris_module2/macro/macro_engine.py`, `macro_dashboard.py` | [`polaris_module2/docs/module2_macro.md`](polaris_module2/docs/module2_macro.md) |
-| Portfolio & Backtest | Membre 3 | `polaris_lab/m3_portfolio.py`, `polaris_lab/m3_page.py` | [`docs/membre3_guide_backtest.md`](docs/membre3_guide_backtest.md) |
-| Backtesting | Membre 4 | `m4_backtest.py`, `polaris_lab/m4_page.py` | voir la page |
+L'application s'ouvre sur un **Accueil** (chiffres clés et accès direct à
+chaque fonction), puis quatre sections. Chaque fonction est une page qui tient
+sur un écran ; la barre latérale vert foncé les liste toutes et se replie avec
+la flèche en haut.
 
-La navigation, en haut de l'écran, regroupe les pages par étape : **Recherche**
-(Stock Screener, Company Analysis) puis **Allocation** (Macro Dashboard,
-Portfolio & Backtest). Le thème (palette, icônes, logo) est commun à toutes les
-pages : `.streamlit/config.toml` et `polaris_lab/theme.py`.
+| Section | Pages | Responsable | Code | Documentation |
+|---|---|---|---|---|
+| Sélection | Classement GARP, Carte qualité / valorisation, Qualité des données, Méthode de classement | Membre 1 | `polaris_lab/m1_data.py`, `m1_garp.py`, `pages_m1.py` | ci-dessous |
+| Analyse société | Fiche société, Comparaison aux pairs, Cours contre l'indice | Membre 1 | idem | ci-dessous |
+| Macro | Diagnostic, Indicateurs, Scores sectoriels, Historique des scores, Robustesse, Méthodologie | Membre 2 | `polaris_module2/macro/macro_engine.py`, `macro_dashboard.py` | [`polaris_module2/docs/module2_macro.md`](polaris_module2/docs/module2_macro.md) |
+| Portefeuille | Construction, Expositions, Tilts macro, Risque, Méthodologie | Membre 3 | `polaris_lab/m3_portfolio.py`, `polaris_lab/m3_page.py` | [`docs/membre3_guide_backtest.md`](docs/membre3_guide_backtest.md) |
+| Portefeuille | Backtest | Membre 4 | `m4_backtest.py`, `polaris_lab/m4_page.py` | voir la page |
 
-Le backtest s'affiche en bas de la page **Portfolio & Backtest** : il simule la
-stratégie avec les paramètres qui viennent d'y être choisis (nombre de titres,
-intensité macro, filtres, plafonds), sans les ressaisir.
+**Paramètres communs** : le bouton « Paramètres » en haut de chaque page ouvre
+un seul panneau (secteurs, pays, nombre de titres, filtre et intensité macro,
+plafonds, horizon de risque). Les réglages valent pour toutes les pages et sont
+rappelés sous le titre ; le portefeuille et le backtest utilisent donc les
+mêmes paramètres sans ressaisie (`polaris_lab/ui_commun.py`). Des raccourcis
+relient les sections : une ligne du classement ouvre la fiche de la société,
+« Construire le portefeuille avec ces filtres », « Tester cette stratégie sur le
+passé ».
+
+Le thème (palette claire de Polaris-Suivi, icônes, logo) est commun à toutes
+les pages : `.streamlit/config.toml` et `polaris_lab/theme.py`.
 
 Règle commune : les calculs ne dépendent pas de Streamlit. `app.py` affiche des
 objets produits par les fonctions des modules.
@@ -122,8 +130,10 @@ GP/A diminué de la médiane de son secteur ; la valorisation est le centile
 global du B/M. L'intensité capitalistique varie fortement d'un secteur à
 l'autre : sans ajustement, le GP/A classerait des secteurs plutôt que des
 sociétés. Le B/M reste comparé globalement pour garder un vrai pari de
-valorisation. Les conventions « global » et « sectoriel » sont calculées et
-comparées dans l'écran (corrélation de Spearman, titres communs du top 30).
+valorisation. C'est la seule convention utilisée par l'application ; les
+conventions « global » et « sectoriel » ne servent plus qu'au contrôle de
+robustesse de la page Méthode de classement (corrélation de Spearman, titres
+communs du top 30).
 
 **Filtres** : les filtres secteur et pays sélectionnent des lignes d'un
 classement calculé sur l'univers complet ; ils ne modifient jamais les scores.

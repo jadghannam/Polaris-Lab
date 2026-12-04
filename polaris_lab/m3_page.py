@@ -106,7 +106,7 @@ def _parametres(factor_table):
     return secteurs, pays, n, actif, lam, titre / 100, secteur / 100, horizon
 
 
-def _table(table, colonnes, cle):
+def _table(table, colonnes, cle, hauteur="auto"):
     configuration = {}
     for col in colonnes:
         if col in POURCENTAGES:
@@ -123,7 +123,8 @@ def _table(table, colonnes, cle):
             configuration[col] = st.column_config.Column(LIBELLES[col], width=LARGEURS.get(col))
     vue = table[colonnes].copy()
     vue.attrs.clear()
-    st.dataframe(vue, hide_index=True, width="stretch", column_config=configuration, key=f"m3_{cle}")
+    st.dataframe(vue, hide_index=True, width="stretch", column_config=configuration, key=f"m3_{cle}",
+                 height=hauteur)
 
 
 def _valeur_indicateur(indicateur, valeur):
@@ -138,7 +139,7 @@ def _valeur_indicateur(indicateur, valeur):
     return f"{valeur:.4f}"
 
 
-def _table_indicateurs(table, allocations, cle):
+def _table_indicateurs(table, allocations, cle, hauteur="auto"):
     colonnes = {"garp": "GARP", "garp_macro": "GARP + Macro", **LIBELLES}
     vue = pd.DataFrame({"Indicateur": table["indicator"].map(INDICATEURS)})
     for allocation in allocations:
@@ -146,17 +147,17 @@ def _table_indicateurs(table, allocations, cle):
             _valeur_indicateur(indicateur, valeur)
             for indicateur, valeur in zip(table["indicator"], table[allocation])
         ]
-    st.dataframe(vue, hide_index=True, width="stretch", key=f"m3_{cle}")
+    st.dataframe(vue, hide_index=True, width="stretch", key=f"m3_{cle}", height=hauteur)
 
 
-def _barres(table, dimension, mesures, cle, *, empilees=False):
+def _barres(table, dimension, mesures, cle, *, empilees=False, hauteur=390):
     figure = px.bar(
         table.rename(columns=LIBELLES), x=LIBELLES[dimension], y=[LIBELLES[m] for m in mesures],
         barmode="relative" if empilees else "group", color_discrete_sequence=PALETTE,
         labels={"variable": "", "value": "Contribution au score" if empilees else "Poids"},
     )
     figure.update_layout(
-        height=390, margin=dict(t=16, b=20, l=10, r=10),
+        height=hauteur, margin=dict(t=16, b=20, l=10, r=10),
         legend=dict(orientation="h", y=1.03, x=0, yanchor="bottom"),
     )
     if not empilees:
@@ -187,10 +188,13 @@ def _portefeuilles(portefeuille, comparaison, diagnostic, actif):
         colonnes.append("sector_tilt")
     table = portefeuille.weights.merge(comparaison["by_stock"][["id", "weight_diff_pp"]], on="id")
     if not table.empty:
-        _table(table, colonnes, "poids")
-        st.subheader("Poids par secteur")
-        secteurs = comparaison["by_sector"]
-        _barres(secteurs.loc[secteurs["sector"].isin(table["sector"])], "sector", poids, "poids_sectoriels")
+        # Tableau et poids sectoriels cote a cote : la page tient sur un ecran.
+        gauche, droite = st.columns([3, 2])
+        with gauche:
+            _table(table, colonnes, "poids")
+        with droite:
+            secteurs = comparaison["by_sector"]
+            _barres(secteurs.loc[secteurs["sector"].isin(table["sector"])], "sector", poids, "poids_sectoriels")
         export = ["id", *colonnes]
         st.download_button(
             "Télécharger les poids (CSV)", table[export].to_csv(index=False).encode("utf-8-sig"),
@@ -202,41 +206,59 @@ def _portefeuilles(portefeuille, comparaison, diagnostic, actif):
 
 
 def _expositions(comparaison, diagnostic, actif):
+    """Page complete (lanceur autonome) : expositions puis tilts macro."""
+    _expositions_poids(comparaison, actif)
+    if actif:
+        _tilts_macro(diagnostic)
+
+
+def _expositions_poids(comparaison, actif):
     poids = ["weight_garp", "weight_garp_macro"] if actif else ["weight_garp"]
     ecarts = (["weight_diff_pp", "garp_vs_benchmark_pp", "macro_vs_benchmark_pp"]
               if actif else ["garp_vs_benchmark_pp"])
     secteurs, pays = st.tabs(["Secteurs", "Pays"])
     for onglet, dimension in ((secteurs, "sector"), (pays, "country")):
         with onglet:
+            gauche, droite = st.columns([1, 1])
             table = comparaison[f"by_{dimension}"]
-            _barres(table, dimension, [*poids, "benchmark"], f"exposition_{dimension}")
-            _table(table, [dimension, *poids, "benchmark", *ecarts], f"table_exposition_{dimension}")
+            with gauche:
+                _barres(table, dimension, [*poids, "benchmark"], f"exposition_{dimension}", hauteur=330)
+            with droite:
+                _table(table, [dimension, *poids, "benchmark", *ecarts], f"table_exposition_{dimension}",
+                       hauteur=330)
     st.caption(
         "L’écart au benchmark reflète l’exclusion des financières et de l’immobilier par le membre 1 "
-        "ainsi que le biais sectoriel du book-to-market. Un plafond sectoriel plus bas ou la convention "
-        "« sectoriel » dans la barre latérale peuvent réduire cet écart."
+        "ainsi que le biais sectoriel du book-to-market. Un plafond sectoriel plus bas, dans Paramètres, "
+        "peut réduire cet écart."
     )
+    colonnes = st.columns(3 if actif else 1)
     if actif:
-        gauche, droite = st.columns(2)
         for conteneur, titre, cle in (
-            (gauche, "Principales surpondérations", "overweights"),
-            (droite, "Principales sous-pondérations", "underweights"),
+            (colonnes[0], "Principales surpondérations", "overweights"),
+            (colonnes[1], "Principales sous-pondérations", "underweights"),
         ):
             with conteneur:
-                st.subheader(titre)
-                _table(comparaison[cle], ["ticker", "sector", *poids, "weight_diff_pp"], cle)
-    st.subheader("Concentration")
-    _table_indicateurs(comparaison["concentration"], poids, "concentration")
-    if actif:
-        st.subheader("Signaux macro et contributions")
+                st.markdown(f"**{titre}**")
+                _table(comparaison[cle], ["ticker", "sector", *poids, "weight_diff_pp"], cle, hauteur=215)
+    with colonnes[-1]:
+        st.markdown("**Concentration**")
+        _table_indicateurs(comparaison["concentration"], poids, "concentration", hauteur=215)
+
+
+def _tilts_macro(diagnostic):
+    """Signaux macro utilises et contribution de chacun au tilt de chaque secteur."""
+    gauche, droite = st.columns([2, 3])
+    with gauche:
+        st.markdown("**Signaux macro utilisés**")
         _table(diagnostic["signals"], ["label", "observation_date", "signal_value", "status"], "couverture_macro")
+        for phrase in diagnostic["explanations"]["explanation"]:
+            st.markdown(f"- {phrase}")
+    with droite:
         if not diagnostic["contributions"].empty:
             _barres(diagnostic["contributions"], "sector",
                     ["contrib_growth", "contrib_inflation", "contrib_rates", "contrib_slope"],
                     "contributions_macro", empilees=True)
-        for phrase in diagnostic["explanations"]["explanation"]:
-            st.markdown(f"- {phrase}")
-        _avertissements(diagnostic["warnings"], "Avertissements macro")
+    _avertissements(diagnostic["warnings"], "Avertissements macro")
 
 
 def _risque(portefeuille, factor_table, horizon, actif):
@@ -262,22 +284,32 @@ def _risque(portefeuille, factor_table, horizon, actif):
         LOGGER.exception("Calcul du risque du portefeuille")
         st.warning("Analyse de risque indisponible pour ces cours.")
         return
-    st.subheader("Synthèse du risque")
     allocations = ["garp", "garp_macro"] if actif else ["garp"]
-    _table_indicateurs(risque["summary"], [*allocations, "benchmark"], "synthese_risque")
-    onglets = st.tabs(["GARP", "GARP + Macro"]) if actif else [st.container()]
-    for allocation, onglet in zip(allocations, onglets):
-        with onglet:
-            contributions = risque["risks"][allocation]["contributions"]
-            if contributions["by_stock"]["risk_share"].notna().any():
-                st.subheader("Poids vs part du risque")
-                _barres(contributions["by_stock"], "ticker", ["weight", "risk_share"], f"risque_titres_{allocation}")
-                _barres(contributions["by_sector"], "sector", ["weight", "risk_share"], f"risque_secteurs_{allocation}")
-                st.subheader("Cinq principaux contributeurs")
-                _table(risque["top_contributors"][allocation],
-                       ["ticker", "sector", "weight", "risk_share", "risk_contribution"], f"top_risque_{allocation}")
-            else:
-                st.info("Historique commun insuffisant pour afficher les contributions au risque.")
+    # Synthese a gauche, detail par portefeuille a droite : un seul ecran.
+    gauche, droite = st.columns([2, 3])
+    with gauche:
+        st.markdown("**Synthèse du risque**")
+        _table_indicateurs(risque["summary"], [*allocations, "benchmark"], "synthese_risque")
+    with droite:
+        onglets = st.tabs(["GARP", "GARP + Macro"]) if actif else [st.container()]
+        for allocation, onglet in zip(allocations, onglets):
+            with onglet:
+                contributions = risque["risks"][allocation]["contributions"]
+                if contributions["by_stock"]["risk_share"].notna().any():
+                    vue = st.segmented_control("Poids et part du risque", ["Par secteur", "Par titre"],
+                                               default="Par secteur", key=f"m3_vue_risque_{allocation}")
+                    if vue == "Par titre":
+                        _barres(contributions["by_stock"], "ticker", ["weight", "risk_share"],
+                                f"risque_titres_{allocation}", hauteur=300)
+                    else:
+                        _barres(contributions["by_sector"], "sector", ["weight", "risk_share"],
+                                f"risque_secteurs_{allocation}", hauteur=300)
+                    st.markdown("**Cinq principaux contributeurs**")
+                    _table(risque["top_contributors"][allocation],
+                           ["ticker", "sector", "weight", "risk_share", "risk_contribution"],
+                           f"top_risque_{allocation}", hauteur=215)
+                else:
+                    st.info("Historique commun insuffisant pour afficher les contributions au risque.")
     messages = [msg for msg in risque["warnings"] if msg not in portefeuille.warnings]
     _avertissements(donnees["warnings"] + messages, "Avertissements sur les cours et la couverture")
 
@@ -307,6 +339,80 @@ def _methodologie():
         "Les titres qui couvrent moins de 80 % de la fenêtre effective sont écartés et le capital "
         "couvert est renormalisé. Les mesures utilisent les séances communes aux titres retenus."
     )
+
+
+# ---------------------------------------------------------------------------
+# Pages de l'application commune : un onglet = une page. Les parametres
+# (filtres, N, lambda, plafonds, horizon) viennent du panneau commun de
+# l'application, passe ici sous forme de dictionnaire `options`.
+# ---------------------------------------------------------------------------
+
+def _contexte(factor_table, options):
+    """Portefeuille construit avec les parametres communs, ou None si impossible."""
+    if factor_table is None or factor_table.empty:
+        st.error("Table GARP indisponible : les données de la sélection ne sont pas chargées.")
+        return None
+    dates = pd.to_datetime(factor_table["date"], errors="coerce").dt.strftime("%Y-%m-%d")
+    if dates.isna().any() or dates.nunique() != 1:
+        st.error("La table GARP doit correspondre à une seule date de décision.")
+        return None
+    as_of = dates.iloc[0]
+    actif, lam, mode = options["macro_active"], options["lam"], options["macro_mode"]
+    series = _charger_macro(mode) if actif else None
+    if actif and series is None:
+        st.warning("Données macro indisponibles. Le portefeuille GARP est affiché.")
+        actif, lam = False, 0.0
+    try:
+        portefeuille = _construire(
+            factor_table, as_of, options["sectors"], options["countries"], options["n"], lam,
+            options["max_stock_weight"], options["max_sector_weight"], series, mode)
+        comparaison = m3.compare_allocations(portefeuille)
+        diagnostic = None
+        if actif:
+            diagnostic = m3.explain_macro_tilts(as_of, macro_series=series, macro_mode=mode,
+                                                sector_allocations=comparaison["by_sector"])
+            if diagnostic["signals"].empty:
+                st.warning("Données macro indisponibles. Le portefeuille GARP est affiché.")
+                actif = False
+    except Exception:
+        LOGGER.exception("Construction ou comparaison du portefeuille")
+        st.error("Le portefeuille n’a pas pu être construit avec ces paramètres.")
+        return None
+    return {"portefeuille": portefeuille, "comparaison": comparaison, "diagnostic": diagnostic,
+            "actif": actif, "as_of": as_of}
+
+
+def page_construction(factor_table, options):
+    c = _contexte(factor_table, options)
+    if c:
+        _portefeuilles(c["portefeuille"], c["comparaison"], c["diagnostic"], c["actif"])
+
+
+def page_expositions(factor_table, options):
+    c = _contexte(factor_table, options)
+    if c:
+        _expositions_poids(c["comparaison"], c["actif"])
+
+
+def page_tilts_macro(factor_table, options):
+    c = _contexte(factor_table, options)
+    if not c:
+        return
+    if not c["actif"]:
+        st.info("Le filtre macro est désactivé : active-le dans Paramètres pour voir les tilts sectoriels.",
+                icon=":material/info:")
+        return
+    _tilts_macro(c["diagnostic"])
+
+
+def page_risque(factor_table, options):
+    c = _contexte(factor_table, options)
+    if c:
+        _risque(c["portefeuille"], factor_table, options["horizon"], c["actif"])
+
+
+def page_methodologie_portefeuille():
+    _methodologie()
 
 
 def render_portfolio_page(factor_table: pd.DataFrame | None, convention: str) -> None:

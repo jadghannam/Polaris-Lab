@@ -25,12 +25,12 @@ try:
 except ModuleNotFoundError:
     from macro import macro_engine as me
 
-# Palette Polaris (identique a la plateforme de suivi et a .streamlit/config.toml).
-ACCENT, MENTHE, SAUGE, VERT = "#B8CCD6", "#C8E2CF", "#B1BCAA", "#5D6E58"
-SABLE, ROSE, GRIS, LIGNE = "#D8C393", "#DBA39C", "#8B9387", "#3a3c3a"
-SIGNAL_COLORS = {"growth": ACCENT, "inflation": SABLE, "rates": "#8FA7B3", "slope": MENTHE}
-POS, NEG = MENTHE, ROSE
-ECHELLE_DIVERGENTE = [[0.0, ROSE], [0.5, LIGNE], [1.0, MENTHE]]
+# Palette Polaris claire (identique a la plateforme de suivi et a .streamlit/config.toml).
+ACCENT, MENTHE, SAUGE, VERT = "#2f5d45", "#5d7f62", "#9db59f", "#1f3a2e"
+SABLE, ROSE, GRIS, LIGNE = "#c2a878", "#b3261e", "#6b776f", "#f1f4ef"
+SIGNAL_COLORS = {"growth": ACCENT, "inflation": SABLE, "rates": "#6b8fa3", "slope": SAUGE}
+POS, NEG = "#1e7b45", "#b3261e"
+ECHELLE_DIVERGENTE = [[0.0, NEG], [0.5, LIGNE], [1.0, POS]]
 
 
 # ---------------------------------------------------------------------------
@@ -123,11 +123,89 @@ def render_macro_dashboard() -> None:
 
 
 # ---------------------------------------------------------------------------
+# Pages de l'application commune : un onglet = une page, accessible en un clic
+# depuis la navigation. La date d'analyse est partagee entre les pages.
+# ---------------------------------------------------------------------------
+
+def _contexte(titre: str, sous_titre: str, periode: bool = False):
+    today = pd.Timestamp.today().normalize()
+    gauche, droite = st.columns([4, 1.3], vertical_alignment="bottom")
+    with gauche:
+        st.title(titre)
+    k = "w_macro_as_of"
+    if k not in st.session_state:
+        st.session_state[k] = st.session_state.get("macro_as_of", today.date())
+    with droite:
+        as_of = pd.Timestamp(st.date_input(
+            "Date d'analyse", key=k, min_value=pd.Timestamp("2008-01-01").date(), max_value=today.date(),
+            help="Seules les données publiées à cette date sont utilisées."))
+    st.session_state["macro_as_of"] = as_of.date()
+    df, report, mode = _get_data()
+    st.caption(f"{sous_titre} · Dernière observation {df.observation_date.max():%m/%Y} · "
+               f"{'données officielles' if mode == 'live' else 'mode démo'}")
+    if mode == "demo":
+        st.warning("**Mode démo** — données synthétiques générées par Python, à usage de test uniquement.",
+                   icon=":material/science:")
+    per = None
+    if periode:
+        per = st.slider("Période affichée", min_value=1999, max_value=today.year,
+                        value=(2005, today.year), key="macro_periode")
+    return df, report, mode, as_of, per
+
+
+def _page_scores_link():
+    """Page Scores sectoriels de l'application commune, si elle est chargee."""
+    try:
+        from polaris_lab.ui_commun import PAGES
+        return PAGES.get("scores")
+    except ImportError:
+        return None
+
+
+def page_diagnostic():
+    df, _, _, as_of, _ = _contexte("Diagnostic macro", "Régime économique, feux de vigilance et signaux")
+    _render_summary(df, me.get_macro_signals(as_of, series=df), me.compute_sector_scores(as_of, series=df),
+                    me.get_macro_regime(as_of, series=df), as_of, compact=True)
+    lien = _page_scores_link()
+    if lien is not None:
+        st.page_link(lien, label="Voir les préférences sectorielles du modèle", icon=":material/leaderboard:")
+
+
+def page_indicateurs():
+    df, _, _, as_of, per = _contexte("Indicateurs", "Activité, inflation, taux 10 ans et pente de la courbe",
+                                     periode=True)
+    _render_indicators(df, as_of, per)
+
+
+def page_scores():
+    df, _, _, as_of, _ = _contexte("Scores sectoriels", "Préférences sectorielles transmises au portefeuille")
+    _render_sector_scores(me.compute_sector_scores(as_of, series=df), me.get_macro_signals(as_of, series=df))
+
+
+def page_historique():
+    df, _, _, as_of, _ = _contexte("Historique des scores", "Scores sectoriels point-in-time, trimestre par trimestre")
+    _render_history(df, as_of)
+
+
+def page_robustesse():
+    df, _, mode, as_of, _ = _contexte("Robustesse", "Sensibilité des scores aux hypothèses du modèle")
+    _render_robustness(df, me.get_macro_signals(as_of, series=df), mode)
+
+
+def page_methodologie():
+    _, report, _, _, _ = _contexte("Méthodologie macro", "Sources, règles de calcul et limites")
+    _render_methodology(report)
+
+
+# ---------------------------------------------------------------------------
 # Onglets
 # ---------------------------------------------------------------------------
 
-def _render_summary(df, signals, scores, regime, as_of):
-    st.subheader(f"Diagnostic au {as_of:%d/%m/%Y}")
+def _render_summary(df, signals, scores, regime, as_of, compact=False):
+    """compact=True (application commune) : sans le titre date ni le graphique
+    des preferences sectorielles, qui ont leur propre page."""
+    if not compact:
+        st.subheader(f"Diagnostic au {as_of:%d/%m/%Y}")
 
     with st.container(border=True):
         a, b = st.columns([1, 2])
@@ -174,8 +252,9 @@ def _render_summary(df, signals, scores, regime, as_of):
             else:
                 st.warning(row["status"])
 
-    st.markdown("##### Préférences sectorielles")
-    st.plotly_chart(_score_bar(scores), width="stretch")
+    if not compact:
+        st.markdown("##### Préférences sectorielles")
+        st.plotly_chart(_score_bar(scores), width="stretch")
 
 
 def _narrative(signals, scores) -> str:
@@ -199,7 +278,7 @@ def _score_bar(scores: pd.DataFrame) -> go.Figure:
                     name=me.SIGNALS[k]["label"], marker_color=SIGNAL_COLORS[k],
                     hovertemplate="%{y}<br>" + me.SIGNALS[k]["label"] + " : %{x:+.2f}<extra></extra>")
     fig.add_scatter(y=s["sector_fr"], x=s["macro_score"], mode="markers", name="Score total",
-                    marker=dict(color="#f3f5f2", size=10, symbol="diamond"),
+                    marker=dict(color="#15201a", size=10, symbol="diamond"),
                     hovertemplate="%{y}<br>Score : %{x:+.2f}<extra></extra>")
     fig.update_layout(barmode="relative", height=430, margin=dict(l=10, r=10, t=10, b=10),
                       xaxis_title="Score macro (contributions des signaux)",
@@ -217,7 +296,10 @@ def _render_indicators(df, as_of, period):
     regimes = me.regime_history(df)
     show_regime = st.toggle("Afficher les régimes en fond (données révisées, descriptif)", value=False)
 
-    c1, c2 = st.columns(2)
+    # Les quatre series en grille a gauche, les signaux normalises a droite :
+    # la page tient sur un ecran.
+    grille, cote = st.columns([3, 2])
+    c1, c2 = grille.columns(2)
     for col, key in zip([c1, c2, c1, c2], ["activity", "inflation", "rate_10y", "slope"]):
         if key not in wide:
             col.warning(f"{me.indicator_label(key)} : indisponible")
@@ -237,26 +319,26 @@ def _render_indicators(df, as_of, period):
         fig.add_vline(x=as_of, line_dash="dot", line_color=GRIS)
         if show_regime and not regimes.empty:
             _shade_regimes(fig, regimes[(regimes.index >= start) & (regimes.index <= end)])
-        fig.update_layout(title=f"{me.indicator_label(key)} ({me.indicator_unit(key)})", height=320,
+        fig.update_layout(title=f"{me.indicator_label(key)} ({me.indicator_unit(key)})", height=235,
                           margin=dict(l=10, r=10, t=40, b=10), showlegend=key == "rate_10y",
                           legend=dict(orientation="h", y=-0.2))
         col.plotly_chart(fig, width="stretch")
 
-    st.markdown("##### Signaux normalisés (z-scores glissants 10 ans, point-in-time à la date d'analyse)")
-    hist = me.compute_signal_history(me.available_at(df, as_of))["signal"]
-    hist = hist[(hist.index >= start) & (hist.index <= end)]
-    fig = go.Figure()
-    for k in me.SIGNAL_KEYS:
-        if k in hist:
-            fig.add_scatter(x=hist.index, y=hist[k], name=me.SIGNALS[k]["label"],
-                            line=dict(color=SIGNAL_COLORS[k]))
-    fig.add_hrect(y0=-1, y1=1, fillcolor=GRIS, opacity=0.10, line_width=0)
-    fig.update_layout(height=360, yaxis=dict(range=[-2.2, 2.2], title="σ"),
-                      margin=dict(l=10, r=10, t=10, b=10), legend=dict(orientation="h", y=-0.15))
-    st.plotly_chart(fig, width="stretch")
-
-    with st.expander("Tableau des niveaux et variations récentes"):
-        st.dataframe(_change_table(df, as_of), width="stretch")
+    with cote:
+        st.markdown("##### Signaux normalisés (z-scores 10 ans, point-in-time)")
+        hist = me.compute_signal_history(me.available_at(df, as_of))["signal"]
+        hist = hist[(hist.index >= start) & (hist.index <= end)]
+        fig = go.Figure()
+        for k in me.SIGNAL_KEYS:
+            if k in hist:
+                fig.add_scatter(x=hist.index, y=hist[k], name=me.SIGNALS[k]["label"],
+                                line=dict(color=SIGNAL_COLORS[k]))
+        fig.add_hrect(y0=-1, y1=1, fillcolor=GRIS, opacity=0.10, line_width=0)
+        fig.update_layout(height=430, yaxis=dict(range=[-2.2, 2.2], title="σ"),
+                          margin=dict(l=10, r=10, t=10, b=10), legend=dict(orientation="h", y=-0.12))
+        st.plotly_chart(fig, width="stretch")
+        with st.expander("Tableau des niveaux et variations récentes"):
+            st.dataframe(_change_table(df, as_of), width="stretch")
 
 
 def _shade_regimes(fig, reg):
@@ -304,19 +386,22 @@ def _render_sector_scores(scores, signals):
         "rank": "Rang", "sector_fr": "Secteur", "sector": "GICS", "macro_score": "Score",
         "tilt": "Tilt", **{f"contrib_{k}": me.SIGNALS[k]["label"] for k in me.SIGNAL_KEYS}})
     num = table.select_dtypes("number").columns.drop("Rang")
-    st.dataframe(
-        table.style.format({c: "{:+.2f}" for c in num})
-        .background_gradient(subset=["Score", "Tilt"], cmap="RdYlGn", vmin=-1.5, vmax=1.5),
-        width="stretch", hide_index=True,
-    )
-
-    st.markdown("##### Matrice de sensibilités (β) — hypothèses théoriques")
-    mat = me.SENSITIVITY_MATRIX.rename(index=me.SECTOR_LABELS_FR,
-                                       columns={k: me.SIGNALS[k]["label"] for k in me.SIGNAL_KEYS})
-    fig = px.imshow(mat, text_auto="+.1f", color_continuous_scale=ECHELLE_DIVERGENTE, zmin=-1, zmax=1,
-                    aspect="auto")
-    fig.update_layout(height=430, margin=dict(l=10, r=10, t=10, b=10), coloraxis_showscale=False)
-    st.plotly_chart(fig, width="stretch")
+    # Tableau des scores et matrice cote a cote : la page tient sur un ecran.
+    gauche, droite = st.columns([1.15, 1])
+    with gauche:
+        st.dataframe(
+            table.style.format({c: "{:+.2f}" for c in num})
+            .background_gradient(subset=["Score", "Tilt"], cmap="RdYlGn", vmin=-1.5, vmax=1.5),
+            width="stretch", hide_index=True, height=385,
+        )
+    with droite:
+        st.markdown("##### Matrice de sensibilités (β) — hypothèses théoriques")
+        mat = me.SENSITIVITY_MATRIX.rename(index=me.SECTOR_LABELS_FR,
+                                           columns={k: me.SIGNALS[k]["label"] for k in me.SIGNAL_KEYS})
+        fig = px.imshow(mat, text_auto="+.1f", color_continuous_scale=ECHELLE_DIVERGENTE, zmin=-1, zmax=1,
+                        aspect="auto")
+        fig.update_layout(height=380, margin=dict(l=10, r=10, t=10, b=10), coloraxis_showscale=False)
+        st.plotly_chart(fig, width="stretch")
 
     with st.expander("Justification économique de chaque ligne de la matrice"):
         for s in me.SECTORS:
@@ -343,17 +428,20 @@ def _render_history(df, as_of):
     fig = px.imshow(piv, color_continuous_scale=ECHELLE_DIVERGENTE, zmin=-1.5, zmax=1.5, aspect="auto",
                     labels=dict(x="", y="", color="Score"))
     fig.update_xaxes(nticks=20, tickangle=-45)
-    fig.update_layout(height=440, margin=dict(l=10, r=10, t=10, b=10))
-    st.plotly_chart(fig, width="stretch")
-
-    sel = st.multiselect("Secteurs à tracer", me.SECTORS,
-                         default=["Financials", "Utilities", "Information Technology"],
-                         format_func=lambda s: me.SECTOR_LABELS_FR[s])
-    if sel:
-        sub = hist[hist.sector.isin(sel)].assign(Secteur=lambda d: d.sector.map(me.SECTOR_LABELS_FR))
-        fig = px.line(sub, x="date", y="macro_score", color="Secteur", markers=True)
-        fig.update_layout(height=340, margin=dict(l=10, r=10, t=10, b=10), yaxis_title="Score")
+    fig.update_layout(height=420, margin=dict(l=10, r=10, t=10, b=10))
+    gauche, droite = st.columns([1.3, 1])
+    with gauche:
         st.plotly_chart(fig, width="stretch")
+    with droite:
+        sel = st.multiselect("Secteurs à tracer", me.SECTORS,
+                             default=["Financials", "Utilities", "Information Technology"],
+                             format_func=lambda s: me.SECTOR_LABELS_FR[s])
+        if sel:
+            sub = hist[hist.sector.isin(sel)].assign(Secteur=lambda d: d.sector.map(me.SECTOR_LABELS_FR))
+            fig = px.line(sub, x="date", y="macro_score", color="Secteur", markers=True)
+            fig.update_layout(height=330, margin=dict(l=10, r=10, t=10, b=10), yaxis_title="Score",
+                              legend=dict(orientation="h", y=-0.2))
+            st.plotly_chart(fig, width="stretch")
 
     st.download_button("Exporter l'historique (CSV)", icon=":material/download:",
                        data=hist.to_csv(index=False).encode("utf-8"),
@@ -361,6 +449,14 @@ def _render_history(df, as_of):
 
 
 def _render_robustness(df, signals, mode):
+    gauche, droite = st.columns(2)
+    with gauche:
+        _robustesse_matrice(signals)
+    with droite:
+        _validation_empirique(df, mode)
+
+
+def _robustesse_matrice(signals):
     st.subheader("Test de sensibilité de la matrice")
     noise = st.slider("Amplitude de perturbation de chaque coefficient β", 0.1, 1.0, 0.5, 0.1)
     rob = me.matrix_robustness(signals.set_index("signal")["signal_value"], noise=noise, n_draws=500)
@@ -371,7 +467,9 @@ def _render_robustness(df, signals, mode):
         "base_rank": "Rang de base", "mean_rank": "Rang moyen", "rank_std": "Écart-type du rang",
         "same_sign_pct": "% tirages même signe"}).style.format(precision=1), width="stretch")
 
-    st.divider()
+
+
+def _validation_empirique(df, mode):
     st.subheader("Validation empirique (ETF sectoriels iShares STOXX Europe 600)")
     st.caption("Corrélation entre le signal connu à fin de mois t et la performance relative du "
                "secteur vs STOXX 600 sur les 3 mois suivants. Mise en regard du signe théorique.")
@@ -392,7 +490,7 @@ def _render_robustness(df, signals, mode):
                                         columns={k: me.SIGNALS[k]["label"] for k in me.SIGNAL_KEYS}),
                             text_auto="+.2f", color_continuous_scale=ECHELLE_DIVERGENTE, zmin=-0.4, zmax=0.4,
                             aspect="auto")
-            fig.update_layout(height=430, margin=dict(l=10, r=10, t=10, b=10))
+            fig.update_layout(height=380, margin=dict(l=10, r=10, t=10, b=10))
             st.plotly_chart(fig, width="stretch")
             st.caption("Les corrélations sont faibles par nature (|ρ| < 0,3) ; on regarde surtout leur signe. "
                        "Les ETF sont des proxys ICB, pas exactement GICS.")

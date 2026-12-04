@@ -94,7 +94,9 @@ def test_page_macro_active_inactive_et_filtre_de_cinq_titres(monkeypatch, facteu
         "name", "ticker", "weight_garp", "weight_garp_macro", "weight_diff_pp",
     ]
     assert any("GARP + Macro" in df.value.columns for df in app.dataframe)
-    assert len(app.get("plotly_chart")) >= 8
+    # Risque : la vue "Par titre" est derriere un selecteur, seule la vue
+    # "Par secteur" est affichee au depart pour chaque allocation.
+    assert len(app.get("plotly_chart")) >= 6
 
     app.slider(key="m3_n").set_value(18).run()
     assert not app.error and not app.exception

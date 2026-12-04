@@ -227,14 +227,19 @@ def _export_parametres(
     return pd.DataFrame(items, columns=["parametre", "valeur", "unite", "description"]).to_csv(index=False).encode("utf-8-sig")
 
 
-def page_backtesting(config: dict | None = None) -> None:
-    """Backtest lié aux choix actifs du membre 3 (pas de réglages N/λ distincts)."""
+def page_backtesting(config: dict | None = None, avec_titre: bool = True) -> None:
+    """Backtest lié aux choix actifs du membre 3 (pas de réglages N/λ distincts).
+
+    avec_titre=False quand la page d'accueil de l'application fournit deja
+    le titre et les parametres en cours.
+    """
     if config is None:
-        st.error("Ouvre l'onglet Backtesting depuis Portfolio & Risk.")
+        st.error("Ouvre le backtest depuis l'application : il reprend les paramètres du portefeuille.")
         return
-    st.subheader("Backtesting & Performance")
-    st.caption("Simulation historique des règles choisies dans Portfolio & Risk, "
-               "avec reconstruction des titres à chaque trimestre.")
+    if avec_titre:
+        st.subheader("Backtesting & Performance")
+        st.caption("Simulation historique des règles choisies dans Portfolio & Risk, "
+                   "avec reconstruction des titres à chaque trimestre.")
     n = int(config["n"])
     lam = float(config["lam"]) if config["macro_active"] else 0.0
     with st.form("m4_form_integre"):
@@ -259,7 +264,8 @@ def page_backtesting(config: dict | None = None) -> None:
         st.session_state["m4_last_params"] = signature
     params = st.session_state.get("m4_last_params")
     if params is None:
-        st.info("Configure le portefeuille ci-dessus, puis lance le backtest ici.")
+        st.info("Choisis la période, puis lance le backtest. Il reprend les paramètres du "
+                "portefeuille en cours.", icon=":material/info:")
         return
     if params != signature:
         st.info("Les paramètres du portefeuille ont changé : relance le backtest "
