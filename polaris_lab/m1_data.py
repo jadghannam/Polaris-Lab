@@ -298,7 +298,12 @@ def get_fundamentals(tickers: list[str], rafraichir: bool = False,
         # passager de Yahoo ne doit pas etre garde comme une absence de comptes.
         complets = set(meta.loc[meta.get("complet", pd.Series(True, index=meta.index)).fillna(False)
                                 .astype(bool), "ticker"])
-        manquants = sorted(set(tickers) - complets)
+        # Mais un titre deja retente aujourd'hui sans succes attend demain :
+        # quand Yahoo limite le debit, le retenter a chaque lancement ajoutait
+        # une minute d'attente sans rien rapporter.
+        essayes_aujourdhui = set(meta.loc[meta.get("collecte_le", pd.Series(dtype=str))
+                                          .eq(dt.date.today().isoformat()), "ticker"])
+        manquants = sorted(set(tickers) - complets - essayes_aujourdhui)
     else:
         comptes, meta, manquants = pd.DataFrame(), pd.DataFrame(), list(tickers)
     if manquants:

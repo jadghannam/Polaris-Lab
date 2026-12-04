@@ -15,8 +15,7 @@ from . import m3_portfolio as m3
 
 
 LOGGER = logging.getLogger(__name__)
-PALETTE = ["#B8CCD6", "#C8E2CF", "#B1BCAA", "#5D6E58", "#8FA7B3", "#D8C393",
-           "#DBA39C", "#9DB89A", "#7E8C9A", "#E6D9B8", "#6F8A84", "#A9B7C6"]
+from .theme import SEQUENCE as PALETTE  # palette Polaris commune
 HORIZONS = {252: "1 an · 252 séances", 504: "2 ans · 504 séances", 756: "3 ans · 756 séances"}
 LIBELLES = {
     "ticker": "Ticker", "name": "Titre", "country": "Pays", "sector": "Secteur",

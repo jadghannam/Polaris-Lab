@@ -27,12 +27,13 @@ import streamlit as st
 from polaris_lab import m1_data, m1_garp
 from polaris_module2.macro.macro_dashboard import render_macro_dashboard
 from polaris_lab.m3_page import render_portfolio_page
-from polaris_lab import m3_portfolio
+from polaris_lab import m3_portfolio, theme
 
-st.set_page_config(page_title="Polaris Lab", page_icon="✦", layout="wide")
+st.set_page_config(page_title="Polaris Lab", page_icon=str(theme.ASSETS / "logo_icone.svg"),
+                   layout="wide")
+theme.appliquer()
 
-PALETTE = ["#B8CCD6", "#C8E2CF", "#B1BCAA", "#5D6E58", "#8FA7B3", "#D8C393",
-           "#DBA39C", "#9DB89A", "#7E8C9A", "#E6D9B8", "#6F8A84", "#A9B7C6"]
+PALETTE = theme.SEQUENCE
 FMT_PCT = st.column_config.NumberColumn(format="%.1f %%")
 
 
@@ -67,13 +68,19 @@ def charger(convention: str) -> pd.DataFrame | None:
 
 
 def barre_laterale() -> str:
-    st.sidebar.markdown("### ✦ Polaris Lab")
+    st.sidebar.markdown(":material/tune: **Paramètres**")
     conv = st.sidebar.selectbox(
-        "Convention de classement", m1_garp.CONVENTIONS,
+        "Méthode de classement GARP", m1_garp.CONVENTIONS,
         index=m1_garp.CONVENTIONS.index(m1_garp.CONVENTION),
-        help="mixte (retenue) : GP/A ajusté de la médiane du secteur, B/M global. "
-             "global : centiles bruts. sectoriel : centiles à l'intérieur de chaque secteur.")
-    if st.sidebar.button("Rafraîchir les données"):
+        format_func=lambda c: {"mixte": "Mixte (retenue)", "global": "Global",
+                               "sectoriel": "Intra-sectoriel"}[c],
+        help="Même stratégie (qualité GP/A + valorisation B/M, 50/50), trois façons de comparer "
+             "les titres entre eux. **Mixte**, retenue : la qualité est comparée au sein du "
+             "secteur, la valorisation sur tout l'univers. **Global** : tout est comparé sur "
+             "l'univers entier, ce qui favorise les secteurs peu capitalistiques. "
+             "**Intra-sectoriel** : tout est comparé au sein du secteur, sans pari sectoriel. "
+             "Les autres choix servent à tester la robustesse du classement.")
+    if st.sidebar.button("Rafraîchir les données", icon=":material/refresh:", use_container_width=True):
         st.session_state["jeton"] = st.session_state.get("jeton", 0) + 1
         st.cache_data.clear()
     st.sidebar.caption(f"Univers : STOXX Europe 600 · benchmark {m1_data.BENCHMARK['ticker']} "
@@ -96,9 +103,10 @@ def page_screener():
     c = st.columns(5)
     c[0].metric("Titres de l'univers", cv["titres"])
     c[1].metric("Classés", cv["classes"])
-    c[2].metric("Exclus (motif affiché)", cv["exclus"])
+    c[2].metric("Exclus", cv["exclus"], help="Chaque titre exclu garde son motif : cocher « Afficher les exclus ».")
     c[3].metric("Comptes disponibles", f"{cv['avec_comptes'] / max(cv['titres'], 1):.0%}")
-    c[4].metric("Date des cours", str(t["date_cours"].dropna().max()))
+    date_cours = pd.Timestamp(t["date_cours"].dropna().max())
+    c[4].metric("Cours au", date_cours.strftime("%d/%m/%y"))
 
     f1, f2, f3 = st.columns([2, 2, 1])
     secteurs = sorted(t["secteur"].dropna().unique())
@@ -207,7 +215,7 @@ def page_company():
                                marker_color=PALETTE[0],
                                text=[f"{v:.0%}" if pd.notna(v) else "n.d." for v in comp["centile_dans_secteur"]],
                                textposition="outside"))
-        fig.add_vline(x=50, line_dash="dot", line_color="#8b9387")
+        fig.add_vline(x=50, line_dash="dot", line_color=theme.TEXTE_3)
         fig.update_layout(height=360, xaxis_title=f"Centile parmi {int(comp['nb_pairs'].max())} pairs du secteur "
                           "(part des pairs dont le ratio est inférieur)", xaxis_range=[0, 110], margin=dict(t=10))
         st.plotly_chart(fig, use_container_width=True)
@@ -309,9 +317,16 @@ def page_portfolio_integree():
         return
     render_portfolio_page(table, convention)
 
-pages = [
-    st.Page(page_screener, title="Stock Screener", icon="🔎", default=True),
-    st.Page(page_company, title="Company Analysis", icon="🏢"),
-    st.Page(render_macro_dashboard, title="Macro Dashboard", icon="🌍"),
-    st.Page(page_portfolio_integree, title="Portfolio & Risk", icon="⚖️"),]
-st.navigation(pages).run()
+# Navigation en barre du haut, regroupee par etape du parcours utilisateur :
+# chercher les titres, puis construire et evaluer le portefeuille.
+pages = {
+    "Recherche": [
+        st.Page(page_screener, title="Stock Screener", icon=":material/filter_list:", default=True),
+        st.Page(page_company, title="Company Analysis", icon=":material/apartment:"),
+    ],
+    "Allocation": [
+        st.Page(render_macro_dashboard, title="Macro Dashboard", icon=":material/public:"),
+        st.Page(page_portfolio_integree, title="Portfolio & Backtest", icon=":material/donut_small:"),
+    ],
+}
+st.navigation(pages, position="top").run()

@@ -338,7 +338,7 @@ def page_backtesting(config: dict | None = None) -> None:
             name=strategy, mode="lines",
             hovertemplate="%{x|%d/%m/%Y} : %{y:+.2f} %<extra>%{fullData.name}</extra>",
         ))
-    fig.add_hline(y=0, line_dash="dot", line_color="gray")
+    fig.add_hline(y=0, line_dash="dot", line_color="#8B9387")
     fig.update_layout(
         xaxis_title="Date", yaxis_title="Performance cumulée (%)",
         legend=dict(orientation="h", y=-0.2), height=420,

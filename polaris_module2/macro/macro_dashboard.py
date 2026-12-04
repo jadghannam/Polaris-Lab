@@ -25,8 +25,12 @@ try:
 except ModuleNotFoundError:
     from macro import macro_engine as me
 
-SIGNAL_COLORS = {"growth": "#2a6fdb", "inflation": "#e8833a", "rates": "#7b4fd1", "slope": "#2bab78"}
-POS, NEG = "#2bab78", "#d64545"
+# Palette Polaris (identique a la plateforme de suivi et a .streamlit/config.toml).
+ACCENT, MENTHE, SAUGE, VERT = "#B8CCD6", "#C8E2CF", "#B1BCAA", "#5D6E58"
+SABLE, ROSE, GRIS, LIGNE = "#D8C393", "#DBA39C", "#8B9387", "#3a3c3a"
+SIGNAL_COLORS = {"growth": ACCENT, "inflation": SABLE, "rates": "#8FA7B3", "slope": MENTHE}
+POS, NEG = MENTHE, ROSE
+ECHELLE_DIVERGENTE = [[0.0, ROSE], [0.5, LIGNE], [1.0, MENTHE]]
 
 
 # ---------------------------------------------------------------------------
@@ -56,7 +60,7 @@ def _get_data():
             df, report = _load("live")
             return df, report, "live"
         except me.MacroDataError as exc:
-            st.error(f"⚠️ {exc}")
+            st.error(str(exc), icon=":material/error:")
             st.info("Vous pouvez poursuivre avec un jeu de données **synthétique** (mode démo). "
                     "Les valeurs affichées n'auront alors aucune signification économique.")
             st.button("Passer en mode démo", on_click=lambda: st.session_state.update(macro_demo=True))
@@ -70,13 +74,14 @@ def _get_data():
 # ---------------------------------------------------------------------------
 
 def render_macro_dashboard() -> None:
-    st.title("🌍 Macroeconomic Dashboard")
+    st.title("Macroeconomic Dashboard")
     st.caption("Module 2 — indicateurs macro de la zone euro, diagnostic de régime et scores "
                "sectoriels transmis au Portfolio Builder et au Backtesting.")
 
     df, report, mode = _get_data()
     if mode == "demo":
-        st.warning("🧪 **MODE DÉMO** — données synthétiques générées par Python, à usage de test uniquement.")
+        st.warning("**Mode démo** — données synthétiques générées par Python, à usage de test uniquement.",
+                   icon=":material/science:")
 
     last_obs = df.observation_date.max()
     min_date = pd.Timestamp("2008-01-01")
@@ -99,8 +104,9 @@ def render_macro_dashboard() -> None:
     scores = me.compute_sector_scores(as_of, series=df)
     regime = me.get_macro_regime(as_of, series=df)
 
-    tabs = st.tabs(["📊 Synthèse", "📈 Indicateurs", "🏭 Scores sectoriels",
-                    "🕰️ Historique (backtest)", "🔬 Robustesse", "📚 Méthodologie & données"])
+    tabs = st.tabs([":material/dashboard: Synthèse", ":material/show_chart: Indicateurs",
+                    ":material/factory: Scores sectoriels", ":material/history: Historique (backtest)",
+                    ":material/troubleshoot: Robustesse", ":material/menu_book: Méthodologie & données"])
 
     with tabs[0]:
         _render_summary(df, signals, scores, regime, as_of)
@@ -136,13 +142,16 @@ def _render_summary(df, signals, scores, regime, as_of):
     alerts = me.get_macro_alerts(as_of, series=df)
     with st.container(border=True):
         n = alerts.attrs["n_alerts"]
-        head = ("🔴 Environnement dégradé" if alerts.attrs["degraded"]
-                else ("🟠 Vigilance" if n == 1 else "🟢 Pas de signal d'alerte"))
+        head = (":red[:material/error:] Environnement dégradé" if alerts.attrs["degraded"]
+                else (":orange[:material/warning:] Vigilance" if n == 1
+                      else ":green[:material/check_circle:] Pas de signal d'alerte"))
         st.markdown(f"**Feux de vigilance — {head}** ({n} alerte(s) ; seuil d'action : "
                     f"{me.ALERT_MIN_COUNT} signaux sur {me.ALERT_CONSECUTIVE} publications consécutives)")
         acols = st.columns(len(alerts))
         for c, (_, a) in zip(acols, alerts.iterrows()):
-            icon = "⚪" if pd.isna(a["alert"]) else ("🔴" if a["alert"] else "🟢")
+            icon = (":gray[:material/radio_button_unchecked:]" if pd.isna(a["alert"])
+                    else (":red[:material/fiber_manual_record:]" if a["alert"]
+                          else ":green[:material/fiber_manual_record:]"))
             c.markdown(f"{icon} **{a['label']}**")
             c.caption(a["rule"])
 
@@ -190,12 +199,12 @@ def _score_bar(scores: pd.DataFrame) -> go.Figure:
                     name=me.SIGNALS[k]["label"], marker_color=SIGNAL_COLORS[k],
                     hovertemplate="%{y}<br>" + me.SIGNALS[k]["label"] + " : %{x:+.2f}<extra></extra>")
     fig.add_scatter(y=s["sector_fr"], x=s["macro_score"], mode="markers", name="Score total",
-                    marker=dict(color="black", size=10, symbol="diamond"),
+                    marker=dict(color="#f3f5f2", size=10, symbol="diamond"),
                     hovertemplate="%{y}<br>Score : %{x:+.2f}<extra></extra>")
     fig.update_layout(barmode="relative", height=430, margin=dict(l=10, r=10, t=10, b=10),
                       xaxis_title="Score macro (contributions des signaux)",
                       legend=dict(orientation="h", y=-0.15), xaxis=dict(range=[-2, 2]))
-    fig.add_vline(x=0, line_color="grey", line_width=1)
+    fig.add_vline(x=0, line_color=GRIS, line_width=1)
     return fig
 
 
@@ -216,16 +225,16 @@ def _render_indicators(df, as_of, period):
         s = wide[key].dropna()
         fig = go.Figure()
         fig.add_scatter(x=s.index, y=s.values, mode="lines", name=me.indicator_label(key),
-                        line=dict(color="#1f3b63"))
+                        line=dict(color=ACCENT))
         if key == "rate_10y" and "rate_2y" in wide:
             s2 = wide["rate_2y"].dropna()
             fig.add_scatter(x=s2.index, y=s2.values, mode="lines", name="Taux 2 ans",
-                            line=dict(color="#9aa9c2", dash="dot"))
+                            line=dict(color=SAUGE, dash="dot"))
         if key == "inflation":
-            fig.add_hline(y=2, line_dash="dash", line_color="#e8833a", annotation_text="Cible BCE 2 %")
+            fig.add_hline(y=2, line_dash="dash", line_color=SABLE, annotation_text="Cible BCE 2 %")
         if key in ("activity", "slope"):
-            fig.add_hline(y=0, line_color="grey", line_width=1)
-        fig.add_vline(x=as_of, line_dash="dot", line_color="black")
+            fig.add_hline(y=0, line_color=GRIS, line_width=1)
+        fig.add_vline(x=as_of, line_dash="dot", line_color=GRIS)
         if show_regime and not regimes.empty:
             _shade_regimes(fig, regimes[(regimes.index >= start) & (regimes.index <= end)])
         fig.update_layout(title=f"{me.indicator_label(key)} ({me.indicator_unit(key)})", height=320,
@@ -241,7 +250,7 @@ def _render_indicators(df, as_of, period):
         if k in hist:
             fig.add_scatter(x=hist.index, y=hist[k], name=me.SIGNALS[k]["label"],
                             line=dict(color=SIGNAL_COLORS[k]))
-    fig.add_hrect(y0=-1, y1=1, fillcolor="grey", opacity=0.08, line_width=0)
+    fig.add_hrect(y0=-1, y1=1, fillcolor=GRIS, opacity=0.10, line_width=0)
     fig.update_layout(height=360, yaxis=dict(range=[-2.2, 2.2], title="σ"),
                       margin=dict(l=10, r=10, t=10, b=10), legend=dict(orientation="h", y=-0.15))
     st.plotly_chart(fig, width="stretch")
@@ -251,8 +260,8 @@ def _render_indicators(df, as_of, period):
 
 
 def _shade_regimes(fig, reg):
-    colors = {"Reprise": "#2bab78", "Expansion / surchauffe": "#e8833a",
-              "Stagflation": "#d64545", "Ralentissement / désinflation": "#2a6fdb"}
+    colors = {"Reprise": MENTHE, "Expansion / surchauffe": SABLE,
+              "Stagflation": ROSE, "Ralentissement / désinflation": ACCENT}
     if reg.empty:
         return
     block = (reg.regime != reg.regime.shift()).cumsum()
@@ -304,7 +313,7 @@ def _render_sector_scores(scores, signals):
     st.markdown("##### Matrice de sensibilités (β) — hypothèses théoriques")
     mat = me.SENSITIVITY_MATRIX.rename(index=me.SECTOR_LABELS_FR,
                                        columns={k: me.SIGNALS[k]["label"] for k in me.SIGNAL_KEYS})
-    fig = px.imshow(mat, text_auto="+.1f", color_continuous_scale="RdYlGn", zmin=-1, zmax=1,
+    fig = px.imshow(mat, text_auto="+.1f", color_continuous_scale=ECHELLE_DIVERGENTE, zmin=-1, zmax=1,
                     aspect="auto")
     fig.update_layout(height=430, margin=dict(l=10, r=10, t=10, b=10), coloraxis_showscale=False)
     st.plotly_chart(fig, width="stretch")
@@ -316,7 +325,8 @@ def _render_sector_scores(scores, signals):
         for k, txt in me.SIGNAL_JUSTIFICATIONS.items():
             st.markdown(f"**{me.SIGNALS[k]['label']}** — {txt}")
 
-    st.download_button("⬇️ Exporter les scores (CSV)", scores.to_csv(index=False).encode("utf-8"),
+    st.download_button("Exporter les scores (CSV)", icon=":material/download:",
+                       data=scores.to_csv(index=False).encode("utf-8"),
                        file_name=f"polaris_macro_scores_{scores.date.iloc[0]:%Y%m%d}.csv")
 
 
@@ -330,7 +340,7 @@ def _render_history(df, as_of):
         return
     piv = hist.pivot(index="sector", columns="date", values="macro_score").rename(index=me.SECTOR_LABELS_FR)
     piv.columns = [d.strftime("%Y-T") + str((d.month - 1) // 3 + 1) for d in piv.columns]
-    fig = px.imshow(piv, color_continuous_scale="RdYlGn", zmin=-1.5, zmax=1.5, aspect="auto",
+    fig = px.imshow(piv, color_continuous_scale=ECHELLE_DIVERGENTE, zmin=-1.5, zmax=1.5, aspect="auto",
                     labels=dict(x="", y="", color="Score"))
     fig.update_xaxes(nticks=20, tickangle=-45)
     fig.update_layout(height=440, margin=dict(l=10, r=10, t=10, b=10))
@@ -345,7 +355,8 @@ def _render_history(df, as_of):
         fig.update_layout(height=340, margin=dict(l=10, r=10, t=10, b=10), yaxis_title="Score")
         st.plotly_chart(fig, width="stretch")
 
-    st.download_button("⬇️ Exporter l'historique (CSV)", hist.to_csv(index=False).encode("utf-8"),
+    st.download_button("Exporter l'historique (CSV)", icon=":material/download:",
+                       data=hist.to_csv(index=False).encode("utf-8"),
                        file_name="polaris_macro_scores_history.csv")
 
 
@@ -379,7 +390,7 @@ def _render_robustness(df, signals, mode):
                       help=f"{corr.attrs['n_obs']} observations mensuelles ; coefficients nuls ignorés.")
             fig = px.imshow(corr.rename(index=me.SECTOR_LABELS_FR,
                                         columns={k: me.SIGNALS[k]["label"] for k in me.SIGNAL_KEYS}),
-                            text_auto="+.2f", color_continuous_scale="RdYlGn", zmin=-0.4, zmax=0.4,
+                            text_auto="+.2f", color_continuous_scale=ECHELLE_DIVERGENTE, zmin=-0.4, zmax=0.4,
                             aspect="auto")
             fig.update_layout(height=430, margin=dict(l=10, r=10, t=10, b=10))
             st.plotly_chart(fig, width="stretch")
@@ -394,8 +405,8 @@ def _render_methodology(report):
     st.subheader("Disponibilité et provenance des données")
     rep = pd.DataFrame(report)
     rep["Indicateur"] = rep.indicator.map(me.indicator_label)
-    rep["Statut"] = np.where(rep.source_used.isna(), "❌ exclu",
-                             np.where(rep.is_fallback, "⚠️ substitut", "✅ source principale"))
+    rep["Statut"] = np.where(rep.source_used.isna(), "exclu",
+                             np.where(rep.is_fallback, "substitut", "source principale"))
     rep["Erreurs"] = rep.errors.apply(lambda e: " | ".join(e))
     st.dataframe(rep[["Indicateur", "Statut", "source_used", "code", "first_obs", "last_obs",
                       "n_obs", "Erreurs"]].rename(columns={

@@ -36,10 +36,15 @@ automatiques.
 | Stock Screener | Membre 1 | `polaris_lab/m1_data.py`, `polaris_lab/m1_garp.py` | ci-dessous |
 | Company Analysis | Membre 1 | idem | ci-dessous |
 | Macro Dashboard | Membre 2 | `polaris_module2/macro/macro_engine.py`, `macro_dashboard.py` | [`polaris_module2/docs/module2_macro.md`](polaris_module2/docs/module2_macro.md) |
-| Portfolio & Risk | Membre 3 | `polaris_lab/m3_portfolio.py`, `polaris_lab/m3_page.py` | [`docs/membre3_guide_backtest.md`](docs/membre3_guide_backtest.md) |
+| Portfolio & Backtest | Membre 3 | `polaris_lab/m3_portfolio.py`, `polaris_lab/m3_page.py` | [`docs/membre3_guide_backtest.md`](docs/membre3_guide_backtest.md) |
 | Backtesting | Membre 4 | `m4_backtest.py`, `polaris_lab/m4_page.py` | voir la page |
 
-Le backtest s'affiche en bas de la page **Portfolio & Risk** : il simule la
+La navigation, en haut de l'écran, regroupe les pages par étape : **Recherche**
+(Stock Screener, Company Analysis) puis **Allocation** (Macro Dashboard,
+Portfolio & Backtest). Le thème (palette, icônes, logo) est commun à toutes les
+pages : `.streamlit/config.toml` et `polaris_lab/theme.py`.
+
+Le backtest s'affiche en bas de la page **Portfolio & Backtest** : il simule la
 stratégie avec les paramètres qui viennent d'y être choisis (nombre de titres,
 intensité macro, filtres, plafonds), sans les ressaisir.
 
