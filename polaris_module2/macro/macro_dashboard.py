@@ -132,14 +132,14 @@ def _contexte(titre: str, sous_titre: str, periode: bool = False):
     gauche, droite = st.columns([4, 1.3], vertical_alignment="bottom")
     with gauche:
         st.title(titre)
-    k = "w_macro_as_of"
-    if k not in st.session_state:
-        st.session_state[k] = st.session_state.get("macro_as_of", today.date())
+    # Valeur gardee hors de la cle du widget puis reecrite a chaque execution :
+    # Streamlit reinitialise un widget de meme cle quand on change de page.
+    st.session_state["w_macro_as_of"] = st.session_state.get("macro_as_of", today.date())
     with droite:
         as_of = pd.Timestamp(st.date_input(
-            "Date d'analyse", key=k, min_value=pd.Timestamp("2008-01-01").date(), max_value=today.date(),
-            help="Seules les données publiées à cette date sont utilisées."))
-    st.session_state["macro_as_of"] = as_of.date()
+            "Date d'analyse", key="w_macro_as_of", min_value=pd.Timestamp("2008-01-01").date(),
+            max_value=today.date(), help="Seules les données publiées à cette date sont utilisées.",
+            on_change=lambda: st.session_state.update(macro_as_of=st.session_state["w_macro_as_of"])))
     df, report, mode = _get_data()
     st.caption(f"{sous_titre} · Dernière observation {df.observation_date.max():%m/%Y} · "
                f"{'données officielles' if mode == 'live' else 'mode démo'}")
@@ -148,8 +148,10 @@ def _contexte(titre: str, sous_titre: str, periode: bool = False):
                    icon=":material/science:")
     per = None
     if periode:
-        per = st.slider("Période affichée", min_value=1999, max_value=today.year,
-                        value=(2005, today.year), key="macro_periode")
+        st.session_state["w_macro_periode"] = st.session_state.get("macro_periode", (2005, today.year))
+        per = st.slider("Période affichée", min_value=1999, max_value=today.year, key="w_macro_periode",
+                        on_change=lambda: st.session_state.update(
+                            macro_periode=st.session_state["w_macro_periode"]))
     return df, report, mode, as_of, per
 
 

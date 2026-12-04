@@ -16,6 +16,7 @@ import pandas as pd
 import streamlit as st
 
 from . import m1_data, m1_garp, m3_portfolio
+from . import portefeuilles as pf
 
 # Pages enregistrees par app.py (cle -> st.Page), pour les liens et raccourcis.
 PAGES: dict = {}
@@ -77,18 +78,24 @@ def params() -> dict:
     return st.session_state["params"]
 
 
+def _copier(cle: str) -> None:
+    params()[cle] = st.session_state[f"w_{cle}"]
+
+
 def _widget(fonction, cle: str, *args, **kwargs):
+    """Widget relie a params()[cle].
+
+    Streamlit traite deux widgets de meme cle places sur deux pages comme deux
+    widgets differents : en changeant de page, le second repartirait de sa
+    valeur par defaut. On reecrit donc la valeur enregistree dans la cle a
+    chaque execution, et un rappel recopie le choix de l'utilisateur."""
     k = f"w_{cle}"
-    if k not in st.session_state:
-        st.session_state[k] = params()[cle]
-    valeur = fonction(*args, key=k, **kwargs)
-    params()[cle] = valeur
-    return valeur
+    st.session_state[k] = params()[cle]
+    return fonction(*args, key=k, on_change=_copier, args=(cle,), **kwargs)
 
 
 def choisir_societe(ticker: str | None) -> None:
     params()["societe"] = ticker
-    st.session_state["w_societe"] = ticker
 
 
 def editeur_parametres(t: pd.DataFrame | None) -> None:
@@ -115,6 +122,42 @@ def editeur_parametres(t: pd.DataFrame | None) -> None:
     st.caption("Ces réglages valent pour toutes les pages : sélection, portefeuille et backtest.")
 
 
+# ------------------------------------------------ portefeuilles enregistres --
+def portefeuille_actif() -> dict | None:
+    """Portefeuille enregistre ouvert en ce moment (None si aucun)."""
+    nom = st.session_state.get("portefeuille_actif")
+    enr = pf.charger(nom) if nom else None
+    if nom and enr is None:                             # supprime entre-temps
+        st.session_state["portefeuille_actif"] = None
+    return enr
+
+
+def est_modifie(enr: dict) -> bool:
+    return pf.parametres(params()) != enr["parametres"]
+
+
+def ouvrir_portefeuille(nom: str) -> None:
+    """Applique les parametres d'un portefeuille enregistre a toutes les pages."""
+    enr = pf.charger(nom)
+    if enr is not None:
+        params().update({k: (list(v) if isinstance(v, list) else v) for k, v in enr["parametres"].items()})
+        st.session_state["portefeuille_actif"] = nom
+
+
+def nouveau_portefeuille() -> None:
+    p = params()
+    for k in pf.CLES:
+        p[k] = list(DEFAUTS[k]) if isinstance(DEFAUTS[k], list) else DEFAUTS[k]
+    st.session_state["portefeuille_actif"] = None
+
+
+def etiquette_portefeuille() -> str:
+    enr = portefeuille_actif()
+    if enr is None:
+        return "Portefeuille non enregistré"
+    return f"{enr['nom']} · modifié" if est_modifie(enr) else enr["nom"]
+
+
 def resume_parametres() -> list[str]:
     p = params()
     s = p["secteurs"]
@@ -129,8 +172,12 @@ def resume_parametres() -> list[str]:
 
 
 def bandeau(titre: str, sous_titre: str | None = None, t: pd.DataFrame | None = None,
-            reglages: bool = True) -> None:
-    """Titre de page, reglages en cours et acces au panneau de parametres."""
+            reglages: bool = True, portefeuille: bool = False) -> None:
+    """Titre de page, reglages en cours et acces au panneau de parametres.
+
+    portefeuille=True (pages de la section Portefeuille) : la premiere
+    etiquette nomme le portefeuille enregistre ouvert, ou indique qu'il ne
+    l'est pas."""
     gauche, droite = st.columns([5, 1], vertical_alignment="bottom")
     with gauche:
         st.title(titre)
@@ -138,8 +185,10 @@ def bandeau(titre: str, sous_titre: str | None = None, t: pd.DataFrame | None = 
         with droite:
             with st.popover("Paramètres", icon=":material/tune:", use_container_width=True):
                 editeur_parametres(t)
-        st.html('<div class="polaris-contexte">'
-                + "".join(f"<span>{x}</span>" for x in resume_parametres()) + "</div>")
+        puces = [f'<span>{x}</span>' for x in resume_parametres()]
+        if portefeuille:
+            puces.insert(0, f'<span class="polaris-pf">{etiquette_portefeuille()}</span>')
+        st.html('<div class="polaris-contexte">' + "".join(puces) + "</div>")
     if sous_titre:
         st.caption(sous_titre)
 

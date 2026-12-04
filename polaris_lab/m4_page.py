@@ -242,14 +242,21 @@ def page_backtesting(config: dict | None = None, avec_titre: bool = True) -> Non
                    "avec reconstruction des titres à chaque trimestre.")
     n = int(config["n"])
     lam = float(config["lam"]) if config["macro_active"] else 0.0
+    # Periode gardee hors des cles de widgets : Streamlit les reinitialise quand
+    # on change de page, et la periode choisie doit survivre a la navigation.
+    periode = st.session_state.setdefault("m4_periode", (DATE_MIN, date(2026, 6, 30)))
+    st.session_state["m4_debut"], st.session_state["m4_fin"] = periode
     with st.form("m4_form_integre"):
         st.markdown("**Période historique**")
         c1, c2 = st.columns(2)
-        debut = c1.date_input("Début", value=DATE_MIN, min_value=DATE_MIN,
+        debut = c1.date_input("Début", min_value=DATE_MIN,
                               max_value=DATE_MAX_TESTEE, format="DD/MM/YYYY", key="m4_debut")
-        fin = c2.date_input("Fin", value=date(2026, 6, 30), min_value=DATE_MIN,
+        fin = c2.date_input("Fin", min_value=DATE_MIN,
                             max_value=DATE_MAX_TESTEE, format="DD/MM/YYYY", key="m4_fin")
-        lancer = st.form_submit_button("Lancement du backtest", type="primary")
+        lancer = st.form_submit_button(
+            "Lancement du backtest", type="primary",
+            on_click=lambda: st.session_state.update(
+                m4_periode=(st.session_state["m4_debut"], st.session_state["m4_fin"])))
 
     st.caption(f"Paramètres du membre 3 : N = {n} · λ = {lam:.2f} · "
                f"plafond titre = {config['max_stock_weight']:.0%} · "

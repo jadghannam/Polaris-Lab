@@ -383,9 +383,11 @@ def _contexte(factor_table, options):
 
 
 def page_construction(factor_table, options):
+    """Affiche le portefeuille et le renvoie (pour l'enregistrer), ou None."""
     c = _contexte(factor_table, options)
     if c:
         _portefeuilles(c["portefeuille"], c["comparaison"], c["diagnostic"], c["actif"])
+    return c
 
 
 def page_expositions(factor_table, options):

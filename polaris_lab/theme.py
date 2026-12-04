@@ -48,7 +48,7 @@ _CSS = f"""
    chaque calcul long affiche deja son propre message de chargement */
 [data-testid="stStatusWidget"] {{ display: none; }}
 /* Barre laterale : les 18 fonctions tiennent sans defiler */
-[data-testid="stSidebarNavLink"] {{ padding-top: 0; padding-bottom: 0; min-height: 1.55rem; height: 1.6rem; margin: 0; }}
+[data-testid="stSidebarNavLink"] {{ padding-top: 0; padding-bottom: 0; min-height: 1.45rem; height: 1.5rem; margin: 0; }}
 [data-testid="stSidebarNavItems"] li {{ margin: 0 !important; }}
 [data-testid="stSidebarNavItems"] {{ padding-bottom: 0; }}
 [data-testid="stSidebarNavLink"] span {{ font-size: .86rem; }}
@@ -88,6 +88,7 @@ h3 {{ font-size: 1.05rem !important; }}
 /* Liens vers les pages : retour a la ligne plutot que libelle coupe */
 [data-testid="stPageLink"] a span, [data-testid="stPageLink"] a div,
 [data-testid="stPageLink"] a p {{ white-space: normal; overflow: visible; line-height: 1.25; }}
+.polaris-contexte span.polaris-pf {{ background: {ACCENT}; color: #ffffff; }}
 /* Cartes de l'accueil */
 .polaris-carte-titre {{ font-weight: 650; font-size: 1.05rem; color: {TEXTE}; }}
 .polaris-carte-texte {{ color: {TEXTE_3}; font-size: .86rem; margin-bottom: .3rem; }}

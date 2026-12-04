@@ -32,7 +32,7 @@ st.set_page_config(page_title="Polaris Lab", page_icon=str(theme.ASSETS / "logo_
                    layout="wide", initial_sidebar_state="expanded")
 theme.appliquer()
 
-from polaris_lab import accueil, m1_data, m3_page, pages_m1  # noqa: E402
+from polaris_lab import accueil, m1_data, m3_page, pages_m1, pages_portefeuilles  # noqa: E402
 from polaris_lab import ui_commun as ui  # noqa: E402
 from polaris_lab.m4_page import page_backtesting  # noqa: E402
 from polaris_module2.macro import macro_dashboard as macro  # noqa: E402
@@ -42,7 +42,7 @@ from polaris_module2.macro import macro_dashboard as macro  # noqa: E402
 def _portefeuille(titre: str, sous_titre: str, afficher):
     def page():
         t = ui.table()
-        ui.bandeau(titre, sous_titre, t)
+        ui.bandeau(titre, sous_titre, t, portefeuille=True)
         afficher(t, ui.options_portefeuille())
     page.__name__ = "page_" + titre.lower().replace(" ", "_")
     return page
@@ -51,15 +51,16 @@ def _portefeuille(titre: str, sous_titre: str, afficher):
 def page_construction():
     t = ui.table()
     ui.bandeau("Construction du portefeuille",
-               "Portefeuille GARP équipondéré, puis ajusté par les préférences sectorielles macro.", t)
-    m3_page.page_construction(t, ui.options_portefeuille())
-    ui.lien("backtest", "Tester cette stratégie sur le passé", ":material/query_stats:")
+               "Portefeuille GARP équipondéré, puis ajusté par les préférences sectorielles macro.", t,
+               portefeuille=True)
+    c = m3_page.page_construction(t, ui.options_portefeuille())
+    pages_portefeuilles.barre_enregistrement(c)
 
 
 def page_backtest():
     t = ui.table()
     ui.bandeau("Backtest", "Simulation trimestrielle de la stratégie avec les paramètres en cours, "
-                           "comparée au STOXX Europe 600.", t)
+                           "comparée au STOXX Europe 600.", t, portefeuille=True)
     page_backtesting(ui.options_portefeuille(), avec_titre=False)
 
 
@@ -98,6 +99,8 @@ pages = {
         P(macro.page_methodologie, "Méthodologie macro", ":material/menu_book:", "methodo_macro"),
     ],
     "Portefeuille": [
+        P(pages_portefeuilles.page_mes_portefeuilles, "Mes portefeuilles", ":material/folder_open:",
+          "mes_portefeuilles"),
         P(page_construction, "Construction", ":material/donut_small:", "construction"),
         P(_portefeuille("Expositions", "Poids par secteur et par pays, écarts à l'indice, concentration.",
                         m3_page.page_expositions), "Expositions", ":material/pie_chart:", "expositions"),

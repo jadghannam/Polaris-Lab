@@ -3,6 +3,9 @@
 *.pkl
 *.parquet
 
+# Portefeuilles enregistres par chaque utilisateur (polaris_lab/portefeuilles.py)
+portefeuilles/
+
 # Python
 __pycache__/
 *.pyc

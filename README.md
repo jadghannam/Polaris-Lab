@@ -19,7 +19,7 @@ lancement (3 à 5 minutes pour les 600 titres), puis gardé dans `.cache/`
 Le bouton « Rafraîchir les données » de la barre latérale force une nouvelle
 collecte.
 
-Tests (sans réseau, 111 tests) :
+Tests (sans réseau, 117 tests) :
 
 ```bash
 python -m pytest -q tests polaris_module2/tests
@@ -41,6 +41,7 @@ la flèche en haut.
 | Sélection | Classement GARP, Carte qualité / valorisation, Qualité des données, Méthode de classement | Membre 1 | `polaris_lab/m1_data.py`, `m1_garp.py`, `pages_m1.py` | ci-dessous |
 | Analyse société | Fiche société, Comparaison aux pairs, Cours contre l'indice | Membre 1 | idem | ci-dessous |
 | Macro | Diagnostic, Indicateurs, Scores sectoriels, Historique des scores, Robustesse, Méthodologie | Membre 2 | `polaris_module2/macro/macro_engine.py`, `macro_dashboard.py` | [`polaris_module2/docs/module2_macro.md`](polaris_module2/docs/module2_macro.md) |
+| Portefeuille | Mes portefeuilles | commun | `polaris_lab/portefeuilles.py`, `pages_portefeuilles.py` | ci-dessous |
 | Portefeuille | Construction, Expositions, Tilts macro, Risque, Méthodologie | Membre 3 | `polaris_lab/m3_portfolio.py`, `polaris_lab/m3_page.py` | [`docs/membre3_guide_backtest.md`](docs/membre3_guide_backtest.md) |
 | Portefeuille | Backtest | Membre 4 | `m4_backtest.py`, `polaris_lab/m4_page.py` | voir la page |
 
@@ -52,6 +53,22 @@ mêmes paramètres sans ressaisie (`polaris_lab/ui_commun.py`). Des raccourcis
 relient les sections : une ligne du classement ouvre la fiche de la société,
 « Construire le portefeuille avec ces filtres », « Tester cette stratégie sur le
 passé ».
+
+**Portefeuilles enregistrés** : sur la page Construction, « Enregistrer » garde
+le portefeuille sous un nom (paramètres et composition du jour) dans le dossier
+`portefeuilles/`, un fichier JSON par portefeuille, non versionné : chacun garde
+les siens. La page **Mes portefeuilles** les liste ; « Ouvrir » applique leurs
+paramètres à toute la section Portefeuille (Construction, Expositions, Tilts
+macro, Risque, Backtest), recalculée avec les données du jour. Le nom du
+portefeuille ouvert apparaît en tête de ces pages, suivi de « modifié » si un
+paramètre a changé depuis l'enregistrement ; la page Construction indique
+aussi les titres entrés et sortis depuis. On peut télécharger la composition
+enregistrée ou supprimer le portefeuille (avec confirmation).
+
+Les réglages survivent à la navigation : Streamlit réinitialise un widget de
+même clé quand on change de page, donc les valeurs sont gardées hors des clés
+de widgets et réécrites à chaque affichage (`ui_commun._widget`). Toute
+nouvelle page qui ajoute un réglage partagé doit passer par cette fonction.
 
 Le thème (palette claire de Polaris-Suivi, icônes, logo) est commun à toutes
 les pages : `.streamlit/config.toml` et `polaris_lab/theme.py`.

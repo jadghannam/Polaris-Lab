@@ -26,9 +26,9 @@ SECTIONS = [
      [("diagnostic", "Diagnostic"), ("indicateurs", "Indicateurs"), ("scores", "Scores sectoriels"),
       ("historique", "Historique des scores"), ("robustesse", "Robustesse"), ("methodo_macro", "Méthodologie")]),
     ("Portefeuille", ":material/donut_small:",
-     "Construire les portefeuilles GARP et GARP + Macro, mesurer leur risque, les tester.",
-     [("construction", "Construction"), ("expositions", "Expositions"), ("tilts", "Tilts macro"),
-      ("risque", "Risque"),
+     "Construire les portefeuilles GARP et GARP + Macro, les enregistrer, mesurer leur risque, les tester.",
+     [("mes_portefeuilles", "Mes portefeuilles"), ("construction", "Construction"),
+      ("expositions", "Expositions"), ("tilts", "Tilts macro"), ("risque", "Risque"),
       ("backtest", "Backtest"), ("methodo_portefeuille", "Méthodologie")]),
 ]
 
