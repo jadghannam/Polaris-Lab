@@ -395,10 +395,10 @@ def _render_sector_scores(scores, signals):
     # Tableau des scores et matrice cote a cote : la page tient sur un ecran.
     gauche, droite = st.columns([1.15, 1])
     with gauche:
+        # Mise en forme par Streamlit (pas de pandas Styler : il exige jinja2).
         st.dataframe(
-            table.style.format({c: "{:+.2f}" for c in num})
-            .background_gradient(subset=["Score", "Tilt"], cmap="RdYlGn", vmin=-1.5, vmax=1.5),
-            width="stretch", hide_index=True, height=385,
+            table, width="stretch", hide_index=True, height=385,
+            column_config={c: st.column_config.NumberColumn(format="%+.2f") for c in num},
         )
     with droite:
         st.markdown("##### Matrice de sensibilités (β) — hypothèses théoriques")
@@ -471,7 +471,7 @@ def _robustesse_matrice(signals):
               help="500 tirages : chaque β perturbé uniformément dans ±amplitude puis borné à [−1, 1].")
     st.dataframe(rob.rename(index=me.SECTOR_LABELS_FR).rename(columns={
         "base_rank": "Rang de base", "mean_rank": "Rang moyen", "rank_std": "Écart-type du rang",
-        "same_sign_pct": "% tirages même signe"}).style.format(precision=1), width="stretch")
+        "same_sign_pct": "% tirages même signe"}).round(1), width="stretch")
 
 
 
