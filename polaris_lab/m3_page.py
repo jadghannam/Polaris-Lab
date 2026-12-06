@@ -227,12 +227,20 @@ def _expositions_poids(comparaison, actif):
                 _table(table, [dimension, *poids, "benchmark", *ecarts], f"table_exposition_{dimension}",
                        hauteur=330)
     st.caption(
-        "L’écart au benchmark reflète l’exclusion des financières et de l’immobilier par le membre 1 "
-        "ainsi que le biais sectoriel du book-to-market. Un plafond sectoriel plus bas, dans Paramètres, "
-        "peut réduire cet écart."
+        "L’écart au benchmark vient surtout de l’exclusion des financières et de l’immobilier, absentes du "
+        "score GARP, et du biais sectoriel du book-to-market. Un plafond sectoriel plus bas, dans "
+        "Paramètres, réduit cet écart."
     )
-    colonnes = st.columns(3 if actif else 1)
-    if actif:
+    ecarts_titres = actif and not (comparaison["overweights"].empty and comparaison["underweights"].empty)
+    colonnes = st.columns(3 if ecarts_titres else [2, 1] if actif else 1)
+    if actif and not ecarts_titres:
+        # Aucun titre ne change de poids : on l'explique plutot que d'afficher deux tableaux vides.
+        with colonnes[0]:
+            st.markdown("**Surpondérations et sous-pondérations**")
+            st.info("Aucun titre ne change de poids entre GARP et GARP + Macro avec ces paramètres. "
+                    "C'est le cas lorsqu'un seul secteur est retenu (le tilt sectoriel n'a rien à déplacer) "
+                    "ou lorsque le plafond par titre bloque déjà tous les poids.", icon=":material/info:")
+    elif actif:
         for conteneur, titre, cle in (
             (colonnes[0], "Principales surpondérations", "overweights"),
             (colonnes[1], "Principales sous-pondérations", "underweights"),
@@ -328,7 +336,7 @@ def _methodologie():
         "commun à tous les titres. Les poids sont normalisés à 100 %, puis les plafonds sont contrôlés. "
         "Si nécessaire, le plafond sectoriel est relevé au minimum permettant de remplir le portefeuille "
         "et le plafond par titre à 1/N effectif. Les secteurs ICB gouvernent les filtres et les plafonds. "
-        "Les tilts suivent la correspondance GICS du membre 2, avec l’approximation "
+        "Les tilts macro sont définis par secteur GICS, avec l’approximation "
         "Telecommunications → Communication Services."
     )
     st.subheader("Dates, cours et risque")
@@ -401,7 +409,7 @@ def page_tilts_macro(factor_table, options):
     if not c:
         return
     if not c["actif"]:
-        st.info("Le filtre macro est désactivé : active-le dans Paramètres pour voir les tilts sectoriels.",
+        st.info("Le filtre macro est désactivé : activez-le dans Paramètres pour voir les tilts sectoriels.",
                 icon=":material/info:")
         return
     _tilts_macro(c["diagnostic"])

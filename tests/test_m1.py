@@ -139,3 +139,14 @@ def test_choix_du_ticker_par_place():
     quotes = [{"symbol": "ASML", "exchange": "NMS", "quoteType": "EQUITY"},
               {"symbol": "ASML.AS", "exchange": "AMS", "quoteType": "EQUITY"}]
     assert m1_data._choisir_ticker(quotes, "Euronext Amsterdam") == "ASML.AS"
+
+
+def test_comparer_conventions_avec_tickers_vides():
+    """Des titres sans ticker Yahoo (vides, donc en double) ne doivent pas
+    faire echouer la comparaison : l'alignement se fait sur l'ISIN."""
+    t = table()
+    t.loc[t.index[-2:], "ticker"] = None
+    comp = g.comparer_conventions(t, n=3)
+    assert list(comp["convention"]) == list(g.CONVENTIONS)
+    retenue = comp.set_index("convention").loc[g.CONVENTION]
+    assert retenue["spearman_vs_retenue"] == pytest.approx(1.0)

@@ -19,7 +19,7 @@ lancement (3 à 5 minutes pour les 600 titres), puis gardé dans `.cache/`
 Le bouton « Rafraîchir les données » de la barre latérale force une nouvelle
 collecte.
 
-Tests (sans réseau, 121 tests) :
+Tests (sans réseau, 122 tests) :
 
 ```bash
 python -m pytest -q tests polaris_module2/tests

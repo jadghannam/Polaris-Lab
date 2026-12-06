@@ -76,7 +76,7 @@ def _get_data():
 def render_macro_dashboard() -> None:
     st.title("Macroeconomic Dashboard")
     st.caption("Module 2 — indicateurs macro de la zone euro, diagnostic de régime et scores "
-               "sectoriels transmis au Portfolio Builder et au Backtesting.")
+               "sectoriels utilisés par la construction de portefeuille et le backtest.")
 
     df, report, mode = _get_data()
     if mode == "demo":
@@ -180,7 +180,7 @@ def page_indicateurs():
 
 
 def page_scores():
-    df, _, _, as_of, _ = _contexte("Scores sectoriels", "Préférences sectorielles transmises au portefeuille")
+    df, _, _, as_of, _ = _contexte("Scores sectoriels", "Préférences sectorielles appliquées au portefeuille GARP + Macro")
     _render_sector_scores(me.compute_sector_scores(as_of, series=df), me.get_macro_signals(as_of, series=df))
 
 
@@ -242,10 +242,14 @@ def _render_summary(df, signals, scores, regime, as_of, compact=False):
             if row["status"] == "ok":
                 unit = me.indicator_unit(row["indicator"])
                 unit = "pp" if row["signal"] == "rates" else unit
+                # Unite courte dans la tuile (« solde d'opinion (pts) » -> « pts ») :
+                # le libelle complet serait coupe ; il reste dans l'infobulle.
+                court = unit.split("(")[-1].rstrip(")") if "(" in unit else unit
                 st.metric(
                     "Valeur" if row["signal"] != "rates" else "Variation 6 mois",
-                    f"{row['raw_value']:.2f} {unit}",
+                    f"{row['raw_value']:.2f} {court}",
                     delta=f"z = {row['zscore']:+.2f}", delta_color="off",
+                    help=f"Unité : {unit}" if court != unit else None,
                 )
                 st.progress(float((row["signal_value"] + me.SIGNAL_CLIP) / (2 * me.SIGNAL_CLIP)),
                             text=f"Signal borné : {row['signal_value']:+.2f}")
@@ -378,7 +382,7 @@ def _change_table(df, as_of):
 
 def _render_sector_scores(scores, signals):
     st.subheader("Scores macro sectoriels")
-    st.caption("score = Σ β·signal / Σ|β| ∈ [−2 ; 2] ; tilt = score / 2 ∈ [−1 ; 1] — transmis au membre 3.")
+    st.caption("score = Σ β·signal / Σ|β| ∈ [−2 ; 2] ; tilt = score / 2 ∈ [−1 ; 1], appliqué aux poids du portefeuille.")
     excluded = signals[signals.status != "ok"]
     for _, r in excluded.iterrows():
         st.warning(f"Signal **{r['label']}** {r['status']} : retiré du calcul (dénominateur renormalisé).")
@@ -419,8 +423,8 @@ def _render_sector_scores(scores, signals):
 
 def _render_history(df, as_of):
     st.subheader("Scores sectoriels historiques (point-in-time, fins de trimestre)")
-    st.caption("Chaque trimestre est recalculé uniquement avec les données publiées à cette date, "
-               "normalisation comprise. Ce sont les séries transmises au membre 4.")
+    st.caption("Score de chaque secteur à chaque fin de trimestre, calculé avec les seules données "
+               "publiées à cette date. Ce sont ces scores que le backtest utilise.")
     hist = _history(df, "2008-01-01", as_of.strftime("%Y-%m-%d"))
     if hist.empty:
         st.info("Historique insuffisant.")

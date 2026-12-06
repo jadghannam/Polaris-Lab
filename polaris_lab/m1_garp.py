@@ -280,15 +280,15 @@ def expliquer_score(table: pd.DataFrame, ticker: str) -> list[str]:
     if r.empty:
         return [f"{ticker} absent de la table"]
     r = r.iloc[0]
-    e = [f"{r['nom']} ({ticker}) - comptes clos le {r.get('fin_exercice')}, cours du {r.get('date_cours')}"]
+    e = [f"{r['nom']} ({ticker}) : comptes clos le {r.get('fin_exercice')}, cours du {r.get('date_cours')}"]
     if r["exclu"]:
         return e + [f"Exclu du classement : {r['motifs']}"]
     e += [
-        f"Qualite : marge brute {r['marge_brute_eur']/1e6:,.0f} M EUR / actif {r['actif_total_eur']/1e6:,.0f} M EUR = GP/A {r['gpa']:.4f}",
-        f"   mediane GP/A du secteur {r['secteur']} : {r['mediane_secteur_gpa']:.4f} -> GP/A ajuste {r['gpa_ajuste']:+.4f}",
+        f"Qualité : marge brute {r['marge_brute_eur']/1e6:,.0f} M EUR / actif {r['actif_total_eur']/1e6:,.0f} M EUR = GP/A {r['gpa']:.4f}",
+        f"Médiane GP/A du secteur {r['secteur']} : {r['mediane_secteur_gpa']:.4f}, d'où un GP/A ajusté de {r['gpa_ajuste']:+.4f}",
         f"Valorisation : fonds propres {r['fonds_propres_eur']/1e6:,.0f} M EUR / capitalisation {r['capitalisation_eur']/1e6:,.0f} M EUR = B/M {r['bm']:.4f}",
-        f"Convention '{r['convention']}' : rang qualite {r['rang_qualite']:.3f}, rang valorisation {r['rang_valorisation']:.3f}",
-        f"Score = {POIDS_QUALITE:.0%} x {r['rang_qualite']:.3f} + {POIDS_VALORISATION:.0%} x {r['rang_valorisation']:.3f} = {r['score']:.4f}  (rang {int(r['rang'])})",
+        f"Méthode {r['convention']} : rang qualité {r['rang_qualite']:.3f}, rang valorisation {r['rang_valorisation']:.3f}",
+        f"Score = {POIDS_QUALITE:.0%} × {r['rang_qualite']:.3f} + {POIDS_VALORISATION:.0%} × {r['rang_valorisation']:.3f} = {r['score']:.4f} (rang {int(r['rang'])})",
     ]
     return e
 
@@ -296,18 +296,20 @@ def expliquer_score(table: pd.DataFrame, ticker: str) -> list[str]:
 def comparer_conventions(table_brute: pd.DataFrame, n: int = 30) -> pd.DataFrame:
     """Les trois conventions sur les memes donnees : correlation de rang avec
     la convention retenue et recouvrement du top n."""
+    # Alignement sur l'ISIN (id), unique : plusieurs titres peuvent n'avoir
+    # aucun ticker Yahoo, et des tickers vides en double font echouer reindex.
     ref = classer(table_brute, CONVENTION)
-    top_ref = set(ref.nsmallest(n, "rang")["ticker"])
+    top_ref = set(ref.nsmallest(n, "rang")["id"])
     lignes = []
     for c in CONVENTIONS:
         t = classer(table_brute, c)
         # Spearman = correlation de Pearson des rangs. Calculee ainsi pour ne
         # pas dependre de scipy, que pandas exige pour method="spearman".
-        a = ref.set_index("ticker")["score"]
-        b = t.set_index("ticker")["score"].reindex(a.index)
+        a = ref.set_index("id")["score"]
+        b = t.set_index("id")["score"].reindex(a.index)
         ok = a.notna() & b.notna()
         s = a[ok].rank().corr(b[ok].rank())
-        top = set(t.nsmallest(n, "rang")["ticker"])
+        top = set(t.nsmallest(n, "rang")["id"])
         lignes.append({"convention": c, "spearman_vs_retenue": s,
                        f"top{n}_communs": len(top & top_ref)})
     return pd.DataFrame(lignes)

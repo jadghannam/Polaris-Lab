@@ -42,14 +42,50 @@ def _table_facteurs(jeton: int) -> pd.DataFrame | None:
     return m1_garp.calculer_facteurs(univers, *sources, pd.Timestamp.today().normalize())
 
 
+# Jetons pour lesquels les comptes sont deja sur disque, dans ce processus.
+_COMPTES_PRETS: set[int] = set()
+
+
+def _precharger_comptes(jeton: int) -> None:
+    """Telecharge les comptes manquants AVANT le calcul mis en cache, avec une
+    barre de progression (premier lancement d'un serveur neuf : 3 a 5 minutes).
+
+    Une fonction mise en cache ne peut pas ecrire dans un element cree hors
+    d'elle (Streamlit le refuse quand il rejoue le cache) : la progression
+    vit donc ici. Les comptes sont ensuite lus sur disque par _table_facteurs."""
+    # Apres « Rafraichir les donnees » (jeton > 0), le calcul retelecharge tout
+    # lui-meme : un prechargement ferait la collecte en double.
+    if jeton > 0 or jeton in _COMPTES_PRETS:
+        return
+    barre = st.empty()
+
+    def progression(fait: int, total: int) -> None:
+        texte = (f"Premier chargement des données : comptes de {fait} / {total} sociétés. "
+                 "Cela prend quelques minutes, une seule fois." if fait < total else
+                 "Comptes téléchargés. Dernière étape : nouvel essai, plus lent, pour les titres "
+                 "que Yahoo Finance n'a pas encore renvoyés, puis cours de bourse.")
+        barre.progress(fait / max(total, 1), text=texte)
+
+    try:
+        univers = m1_data.get_universe()
+        tickers = list(dict.fromkeys(univers.loc[univers["ticker"].notna(), "ticker"]))
+        if tickers:
+            m1_data.get_fundamentals(tickers, progression=progression)
+        _COMPTES_PRETS.add(jeton)
+    finally:
+        barre.empty()
+
+
 def table() -> pd.DataFrame | None:
     """Table GARP, avec un message clair si les sources ne repondent pas."""
+    jeton = st.session_state.get("jeton", 0)
     try:
-        with st.spinner("Chargement des données (première fois : quelques minutes, ensuite instantané)…"):
-            return _table_facteurs(st.session_state.get("jeton", 0))
+        _precharger_comptes(jeton)
+        with st.spinner("Chargement des données…"):
+            return _table_facteurs(jeton)
     except Exception as e:                              # noqa: BLE001
         st.error("Les sources de données ne répondent pas (DWS ou Yahoo Finance). "
-                 "Réessaie dans quelques minutes.", icon=":material/cloud_off:")
+                 "Réessayez dans quelques minutes.", icon=":material/cloud_off:")
         st.caption(f"Détail technique : {e}")
         return None
 
@@ -98,12 +134,29 @@ def choisir_societe(ticker: str | None) -> None:
     params()["societe"] = ticker
 
 
+def choix_univers(t: pd.DataFrame | None) -> tuple[list[str], list[str]]:
+    """Secteurs et pays proposes dans les filtres : seulement ceux qui ont au
+    moins un titre classe. Les financieres et l'immobilier, exclus du score
+    GARP (leur bilan ne se lit pas comme celui d'une entreprise industrielle),
+    n'y figurent donc pas."""
+    if t is None:
+        return [], []
+    classes = t[t["score"].notna()]
+    return sorted(classes["secteur"].dropna().unique()), sorted(classes["pays"].dropna().unique())
+
+
 def editeur_parametres(t: pd.DataFrame | None) -> None:
     """Le panneau unique de reglages (ouvert depuis le bandeau de chaque page)."""
     st.markdown("**Univers**")
-    secteurs = sorted(t["secteur"].dropna().unique()) if t is not None else []
-    pays = sorted(t["pays"].dropna().unique()) if t is not None else []
-    _widget(st.multiselect, "secteurs", "Secteurs", secteurs, placeholder="Tous les secteurs")
+    secteurs, pays = choix_univers(t)
+    p = params()
+    if t is not None:
+        # Un ancien choix qui n'est plus propose (ex. Financials) ferait echouer la liste.
+        p["secteurs"] = [x for x in p["secteurs"] if x in secteurs]
+        p["pays"] = [x for x in p["pays"] if x in pays]
+    _widget(st.multiselect, "secteurs", "Secteurs", secteurs, placeholder="Tous les secteurs",
+            help="Les financières et l'immobilier ne sont pas classés par le score GARP : "
+                 "ils ne sont pas proposés.")
     _widget(st.multiselect, "pays", "Pays", pays, placeholder="Tous les pays")
     st.markdown("**Portefeuille**")
     _widget(st.slider, "n", "Nombre de titres", 10, 30)

@@ -209,12 +209,12 @@ def _export_parametres(
         ("nombre_titres", str(n), "titres", "Nombre cible de titres par portefeuille"),
         ("lambda_macro", f"{lam:.2f}", "fraction de 0 à 1", "Intensité du filtre macroéconomique"),
         ("mode_macro", config["macro_mode"], "texte", "Mode des données macro"),
-        ("filtre_macro_actif", str(config["macro_active"]), "booléen", "Activation du filtre macro du membre 3"),
-        ("secteurs_autorises", "; ".join(config["sectors"]) or "Tous", "liste", "Filtres sectoriels du membre 3"),
-        ("pays_autorises", "; ".join(config["countries"]) or "Tous", "liste", "Filtres pays du membre 3"),
+        ("filtre_macro_actif", str(config["macro_active"]), "booléen", "Activation du filtre macro"),
+        ("secteurs_autorises", "; ".join(config["sectors"]) or "Tous", "liste", "Filtres sectoriels du portefeuille"),
+        ("pays_autorises", "; ".join(config["countries"]) or "Tous", "liste", "Filtres pays du portefeuille"),
         ("plafond_par_titre", str(config["max_stock_weight"]), "fraction", "Contrainte par action"),
         ("plafond_sectoriel", str(config["max_sector_weight"]), "fraction", "Contrainte par secteur"),
-        ("convention_classement", config["convention"], "texte", "Convention GARP du membre 3"),
+        ("convention_classement", config["convention"], "texte", "Convention de classement GARP"),
         ("benchmark", BENCHMARK, "texte", "Indice de référence"),
         ("frais_transaction", "10", "points de base (pb)", "Coût modélisé par montant échangé"),
         ("taux_sans_risque_annuel", "0.02", "fraction/an", "Taux utilisé dans le ratio de Sharpe"),
@@ -234,7 +234,7 @@ def page_backtesting(config: dict | None = None, avec_titre: bool = True) -> Non
     le titre et les parametres en cours.
     """
     if config is None:
-        st.error("Ouvre le backtest depuis l'application : il reprend les paramètres du portefeuille.")
+        st.error("Ouvrez le backtest depuis l'application : il reprend les paramètres du portefeuille.")
         return
     if avec_titre:
         st.subheader("Backtesting & Performance")
@@ -258,7 +258,7 @@ def page_backtesting(config: dict | None = None, avec_titre: bool = True) -> Non
             on_click=lambda: st.session_state.update(
                 m4_periode=(st.session_state["m4_debut"], st.session_state["m4_fin"])))
 
-    st.caption(f"Paramètres du membre 3 : N = {n} · λ = {lam:.2f} · "
+    st.caption(f"Paramètres du portefeuille : N = {n} · λ = {lam:.2f} · "
                f"plafond titre = {config['max_stock_weight']:.0%} · "
                f"plafond secteur = {config['max_sector_weight']:.0%} · "
                f"secteurs : {', '.join(config['sectors']) or 'Tous'} · "
@@ -271,11 +271,11 @@ def page_backtesting(config: dict | None = None, avec_titre: bool = True) -> Non
         st.session_state["m4_last_params"] = signature
     params = st.session_state.get("m4_last_params")
     if params is None:
-        st.info("Choisis la période, puis lance le backtest. Il reprend les paramètres du "
+        st.info("Choisissez la période, puis lancez le backtest. Il reprend les paramètres du "
                 "portefeuille en cours.", icon=":material/info:")
         return
     if params != signature:
-        st.info("Les paramètres du portefeuille ont changé : relance le backtest "
+        st.info("Les paramètres du portefeuille ont changé : relancez le backtest "
                 "pour mettre à jour les résultats et les exports.")
         return
     (n_run, lam_run, debut_iso, fin_iso, sectors_run, countries_run,
@@ -323,22 +323,25 @@ def page_backtesting(config: dict | None = None, avec_titre: bool = True) -> Non
         f"· {history['ticker'].nunique()} actions différentes sélectionnées"
     )
 
-    # Avec λ=0, les signaux macro ne changent pas la stratégie.
-    # Avec N=10 et un plafond de 10 % par titre, la seule allocation admissible
-    # est 10 x 10 % : les deux courbes sont également confondues.
-    # Ne masquer que la trace, jamais les données ou les métriques exportées.
-    strategies_confondues = np.isclose(lam_run, 0.0) or (
-        n_run == 10 and np.isclose(stock_cap, 0.10)
-    )
-    chart_strategies = [
-        strategy for strategy in curves.columns
-        if not (strategies_confondues and strategy == "GARP + Macro")
-    ]
-    if n_run == 10 and np.isclose(stock_cap, 0.10) and not np.isclose(lam_run, 0.0):
+    # Les deux strategies peuvent donner exactement la meme courbe : λ = 0, un
+    # seul secteur retenu, ou un plafond par titre qui bloque tous les poids
+    # (10 titres a 10 %, 20 titres a 5 %...). On le detecte sur les donnees, et
+    # on garde les deux traces pour que la legende reste complete.
+    strategies_confondues = bool(np.allclose(
+        curves["GARP"], curves["GARP + Macro"], rtol=0.0, atol=1e-9, equal_nan=True))
+    chart_strategies = list(curves.columns)
+    if strategies_confondues:
         st.caption(
-            "Avec 10 titres et un plafond de 10 % par action, le filtre macro "
-            "ne peut pas modifier les pondérations : les deux courbes sont confondues."
+            "Les courbes GARP et GARP + Macro sont confondues : avec ces paramètres, le filtre "
+            "macro ne modifie aucune pondération (intensité λ nulle, un seul secteur retenu, ou "
+            "plafond par titre qui bloque déjà tous les poids)."
         )
+
+    def _style(strategy: str) -> dict:
+        """Nom et trait de chaque courbe ; GARP + Macro en pointilles si confondue."""
+        if strategies_confondues and strategy == "GARP + Macro":
+            return {"name": "GARP + Macro (identique à GARP)", "line": {"dash": "dash"}}
+        return {"name": strategy}
 
     st.markdown("**Performances cumulées (%)**")
     # Pure transformation d'affichage : les VL base 100 restent inchangées,
@@ -348,7 +351,7 @@ def page_backtesting(config: dict | None = None, avec_titre: bool = True) -> Non
     for strategy in chart_strategies:
         fig.add_trace(go.Scatter(
             x=performances_pct.index, y=performances_pct[strategy],
-            name=strategy, mode="lines",
+            mode="lines", **_style(strategy),
             hovertemplate="%{x|%d/%m/%Y} : %{y:+.2f} %<extra>%{fullData.name}</extra>",
         ))
     fig.add_hline(y=0, line_dash="dot", line_color="#8B9387")
@@ -374,7 +377,7 @@ def page_backtesting(config: dict | None = None, avec_titre: bool = True) -> Non
         fig_dd = go.Figure()
         for strategy in chart_strategies:
             fig_dd.add_trace(go.Scatter(
-                x=dd.index, y=dd[strategy] * 100, name=strategy, mode="lines",
+                x=dd.index, y=dd[strategy] * 100, mode="lines", **_style(strategy),
                 hovertemplate="%{x|%d/%m/%Y} : %{y:.2f} %<extra>%{fullData.name}</extra>",
             ))
         # Axe plafonné à zéro, avec une marge basse pour les pertes maximales.

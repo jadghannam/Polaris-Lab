@@ -52,8 +52,7 @@ def fenetre_nouveau(secteurs: list | None = None, pays: list | None = None) -> N
     """Nom et choix principaux ; le portefeuille est construit puis enregistre
     a l'ouverture de la Vue d'ensemble."""
     t = ui.table()
-    options_s = sorted(t["secteur"].dropna().unique()) if t is not None else []
-    options_p = sorted(t["pays"].dropna().unique()) if t is not None else []
+    options_s, options_p = ui.choix_univers(t)
     numero = len(pf.lister()) + 1
     nom = st.text_input("Nom", value=f"Portefeuille {numero}", max_chars=60, key="dlg_nom")
     n = st.slider("Nombre de titres", 10, 30, ui.DEFAUTS["n"], key="dlg_n")
@@ -67,10 +66,10 @@ def fenetre_nouveau(secteurs: list | None = None, pays: list | None = None) -> N
     p = st.multiselect("Pays", options_p, default=[x for x in (pays or []) if x in options_p],
                        placeholder="Tous les pays", key="dlg_pays")
     st.caption("Plafonds et horizon de risque gardent leurs valeurs par défaut ; "
-               "tu pourras tout ajuster ensuite avec le bouton Paramètres.")
+               "vous pourrez tout ajuster ensuite avec le bouton Paramètres.")
     pris = bool(nom.strip()) and pf.existe(nom)
     if pris:
-        st.warning(f"Un portefeuille s'appelle déjà « {nom.strip()} » : choisis un autre nom.",
+        st.warning(f"Un portefeuille s'appelle déjà « {nom.strip()} » : choisissez un autre nom.",
                    icon=":material/warning:")
     if st.button("Créer le portefeuille", type="primary", icon=":material/arrow_forward:",
                  use_container_width=True, disabled=pris or not nom.strip()):
@@ -183,7 +182,7 @@ def bandeau_etat(c: dict | None) -> None:
     if enr is None:
         with st.container(key="pf_bandeau", horizontal=True, vertical_alignment="center"):
             st.markdown(":material/info: **Ce portefeuille n'est pas enregistré.** "
-                        "Enregistre-le pour le retrouver dans Mes portefeuilles.", width="stretch")
+                        "Enregistrez-le pour le retrouver dans Mes portefeuilles.", width="stretch")
             if st.button("Enregistrer", type="primary", icon=":material/save:", key="pf_b_enr"):
                 fenetre_enregistrer(c)
     elif ui.est_modifie(enr):
@@ -275,9 +274,9 @@ def _carte(i: int, enr: dict, actif: str | None, modifie: bool) -> None:
 def _guide() -> None:
     st.write("")
     etapes = [
-        ("1", "Choisir", "Un nom, le nombre de titres, le filtre macro et, si tu veux, des secteurs ou des pays."),
+        ("1", "Choisir", "Un nom, le nombre de titres, le filtre macro et, si besoin, des secteurs ou des pays."),
         ("2", "Analyser", "Composition, expositions, effet des tilts macro, risque, puis backtest sur le passé."),
-        ("3", "Enregistrer", "Le portefeuille est gardé ici : tu le rouvres en un clic, avec les données du jour."),
+        ("3", "Enregistrer", "Le portefeuille est conservé ici : vous le rouvrez en un clic, avec les données du jour."),
     ]
     colonnes = st.columns(3)
     for col, (num, titre, texte) in zip(colonnes, etapes):
@@ -299,11 +298,11 @@ def page_mes_portefeuilles():
             if st.button("Nouveau portefeuille", type="primary", icon=":material/add:",
                          use_container_width=True, key="pf_nouveau_haut"):
                 fenetre_nouveau()
-        st.caption("Ouvre un portefeuille pour l'analyser : toute la section Portefeuille "
+        st.caption("Ouvrez un portefeuille pour l'analyser : toute la section Portefeuille "
                    "(vue d'ensemble, expositions, tilts, risque, backtest) le recalcule avec les données du jour.")
     else:
         st.caption("Un portefeuille réunit une sélection GARP, un réglage macro et des contraintes de poids. "
-                   "Crée le premier en trois étapes.")
+                   "Créez le premier en trois étapes.")
         _guide()
         return
 

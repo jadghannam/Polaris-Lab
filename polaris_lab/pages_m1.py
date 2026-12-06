@@ -69,7 +69,7 @@ def page_classement():
                     key="vers_fiche", use_container_width=True):
             ui.aller("fiche")
     else:
-        a.caption("Sélectionne une ligne pour ouvrir la fiche de la société.")
+        a.caption("Sélectionnez une ligne pour ouvrir la fiche de la société.")
     if b.button("Créer un portefeuille avec ces filtres", icon=":material/add_circle:",
                 use_container_width=True):
         from .pages_portefeuilles import fenetre_nouveau
