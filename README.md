@@ -17,9 +17,26 @@ Aucun fichier de données n'est nécessaire : tout est téléchargé au premier
 lancement (3 à 5 minutes pour les 600 titres), puis gardé dans `.cache/`
 (non versionné) pendant 7 jours pour les comptes et 12 heures pour les cours.
 Le bouton « Rafraîchir les données » de la barre latérale force une nouvelle
-collecte.
+collecte. Si Yahoo Finance refuse des titres, un second essai plus lent est
+limité à 90 secondes ; les titres restants sont repris au chargement suivant.
 
-Tests (sans réseau, 122 tests) :
+## Version en ligne
+
+**https://polaris-lab.streamlit.app** (Streamlit Community Cloud, redéployée
+automatiquement à chaque push sur `main`). Il suffit d'un navigateur : rien à
+installer. Le cache des données est sur le serveur et commun à tous les
+visiteurs ; seul le premier affichage après un redémarrage du serveur
+(mise à jour, mise en veille) télécharge les données.
+
+Pour que personne n'attende, un **robot de réveil** (GitHub Actions,
+`.github/workflows/reveil.yml`) ouvre l'application comme un visiteur toutes
+les 3 heures et 4 minutes après chaque push : il la sort de veille et charge
+l'accueil, Diagnostic, Robustesse, Vue d'ensemble et Risque. Il ne modifie
+rien. Lancement manuel : onglet **Actions** du dépôt → « Réveil de
+l'application » → **Run workflow**. Le journal de chaque passage indique le
+temps de chargement de chaque page.
+
+Tests (sans réseau, 123 tests) :
 
 ```bash
 python -m pytest -q tests polaris_module2/tests

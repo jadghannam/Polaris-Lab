@@ -150,3 +150,32 @@ def test_comparer_conventions_avec_tickers_vides():
     assert list(comp["convention"]) == list(g.CONVENTIONS)
     retenue = comp.set_index("convention").loc[g.CONVENTION]
     assert retenue["spearman_vs_retenue"] == pytest.approx(1.0)
+
+
+def test_second_passage_borne_et_titres_reportes(monkeypatch, tmp_path):
+    """Quand le second passage depasse son delai, les titres restants ne sont
+    pas notes comme essayes : ils sont repris au chargement suivant."""
+    import types
+    import time as vrai_time
+
+    appels = []
+
+    def comptes(t):
+        appels.append(t)
+        if t == "A.PA":
+            return [{"ticker": t, "fin_exercice": "2025-12-31", "ca": 1.0}], {"ticker": t}
+        raise RuntimeError("429 Too Many Requests")
+
+    monkeypatch.setattr(m1_data, "CACHE", tmp_path)
+    monkeypatch.setattr(m1_data, "comptes_d_un_titre", comptes)
+    monkeypatch.setattr(m1_data, "time", types.SimpleNamespace(sleep=lambda s: None,
+                                                                 monotonic=vrai_time.monotonic))
+    monkeypatch.setattr(m1_data, "DUREE_MAX_SECOND_PASSAGE", -1)   # delai deja depasse
+
+    _, meta = m1_data.get_fundamentals(["A.PA", "B.PA"])
+    assert set(meta["ticker"]) == {"A.PA"}              # B.PA reporte, pas enregistre
+    assert appels.count("B.PA") == 3                    # premier passage seulement
+
+    appels.clear()
+    m1_data.get_fundamentals(["A.PA", "B.PA"])
+    assert appels and set(appels) == {"B.PA"}           # B.PA repris, A.PA lu dans le cache

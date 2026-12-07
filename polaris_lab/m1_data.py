@@ -53,6 +53,11 @@ TTL_UNIVERS = dt.timedelta(days=7)
 TTL_FONDAMENTAUX = dt.timedelta(days=7)
 TTL_COURS = dt.timedelta(hours=12)
 
+# Second passage de collecte des comptes (titres refuses par Yahoo au premier) :
+# duree maximale, au-dela les titres restants sont reportes au chargement suivant.
+DUREE_MAX_SECOND_PASSAGE = 90          # secondes
+REPORTE = "reporte au prochain chargement (delai depasse)"
+
 # Places de cotation du fichier DWS -> codes de place Yahoo, pour choisir la
 # bonne ligne quand un ISIN est cote sur plusieurs places.
 PLACES_YAHOO = {
@@ -308,10 +313,13 @@ def get_fundamentals(tickers: list[str], rafraichir: bool = False,
         comptes, meta, manquants = pd.DataFrame(), pd.DataFrame(), list(tickers)
     if manquants:
         resultats, fait = {}, 0
+        limite = [None]          # heure limite du passage en cours (None : aucune)
 
         def un(t):
             err = ""
             for essai in range(3):
+                if limite[0] is not None and time.monotonic() > limite[0]:
+                    return t, [], {"ticker": t, "erreur": REPORTE}
                 try:
                     l, m = comptes_d_un_titre(t)
                     if l:
@@ -323,12 +331,16 @@ def get_fundamentals(tickers: list[str], rafraichir: bool = False,
             return t, [], {"ticker": t, "erreur": err}
 
         # Premier passage en parallele, puis un second, lent, pour les echecs :
-        # Yahoo limite le debit (erreur 401 "Invalid Crumb", 429).
+        # Yahoo limite le debit (erreur 401 "Invalid Crumb", 429). Le second
+        # passage est borne dans le temps : quand Yahoo refuse beaucoup de
+        # titres, il durait plus de dix minutes et bloquait le premier
+        # affichage. Les titres non tentes sont reportes au chargement suivant.
         for passe, (workers, pause) in enumerate(((8, 0), (2, 15))):
             reste = [t for t in manquants if not resultats.get(t, ([], {}))[0]]
             if not reste:
                 break
             time.sleep(pause)
+            limite[0] = time.monotonic() + DUREE_MAX_SECOND_PASSAGE if passe == 1 else None
             with ThreadPoolExecutor(max_workers=workers) as ex:
                 for t, l, m in ex.map(un, reste):
                     resultats[t] = (l, m)
@@ -336,6 +348,9 @@ def get_fundamentals(tickers: list[str], rafraichir: bool = False,
                         fait += 1
                         if progression:
                             progression(fait, len(manquants))
+        # Un titre reporte n'a pas ete retente : on ne le note pas comme
+        # « essaye aujourd'hui », pour qu'il soit repris au prochain chargement.
+        resultats = {t: (l, m) for t, (l, m) in resultats.items() if m.get("erreur") != REPORTE}
         lignes = [x for l, _ in resultats.values() for x in l]
         neuf_c = pd.DataFrame(lignes)
         neuf_m = pd.DataFrame([dict(m, complet=bool(l)) for l, m in resultats.values()])
